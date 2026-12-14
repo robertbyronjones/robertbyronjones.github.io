@@ -1,0 +1,10 @@
+/* Archive edits: no Nasdaq top bar or footer; inky nav with white text. */
+.nasdaq-navbar, footer.footer-wrapper { display: none !important; }
+#subnav, .nasdaq-subnav { background-color: #08062a !important; border-bottom: 1px solid rgba(255,255,255,.12); }
+#subnav .subnav-home,
+#subnav .nav-link,
+#subnav .nav-item,
+#subnav .who-we-serve { color: #fff !important; }
+#subnav .nav-link:hover, #subnav .nav-item:hover { color: #0092bc !important; }
+#subnav .line { background-color: rgba(255,255,255,.2) !important; }
+#subnav svg path[stroke] { stroke: #fff; }
