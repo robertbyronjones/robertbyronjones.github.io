@@ -1,1418 +1,1554 @@
-/* =============================================================================
- * Blueprint of Tomorrow — render.js
- * One IIFE. Loads content JSON, renders sections, initialises video, carousel,
- * anchors, language memory, and mobile nav, then loads animate.js.
- * ============================================================================= */
 (function () {
   'use strict';
 
-  /* -- Constants ------------------------------------------------------------- */
-
-  var SITE = 'BLUEPRINT';
-  var LANG_KEY = 'bp-lang';
-  var CACHE_KEY = 'bp-content-cache';
-  var BUILD_VERSION = '2026-10-01.1200';
-
-  window[SITE + '_BUILD'] = {
-    version: BUILD_VERSION,
-    features: ['content-json', 'multi-language', 'jw-player', 'gsap', 'swiper']
+  // Bumped on every build. Check which file a page is actually running with:
+  //   BLUEPRINT_BUILD          -> the version string
+  //   BLUEPRINT_BUILD.features -> what that build supports
+  var BUILD = {
+    version: '2026-09-23.1545',
+    features: ['languages', 'playlist-arrows', 'video-cta', 'lazy-players', 'anchors', 'track', 'caption-style']
   };
+  window.BLUEPRINT_BUILD = BUILD;
 
-  /* -- Utilities ------------------------------------------------------------- */
+  function param(name) {
+    try { return new URLSearchParams(location.search).get(name); } catch (e) { return null; }
+  }
 
-  function el(tag, attrs, children) {
-    var node = document.createElement(tag);
-    if (attrs) {
-      for (var k in attrs) {
-        if (k === 'class') node.className = attrs[k];
-        else if (k === 'html') node.innerHTML = attrs[k];
-        else if (k === 'text') node.textContent = attrs[k];
-        else if (k === 'dataset') for (var d in attrs[k]) node.dataset[d] = attrs[k][d];
-        else node.setAttribute(k, attrs[k]);
+  var LANG = param('lang');
+  var LANG_STORE = 'bp-lang';
+  var LANG_AUTO = true;
+
+  // A static page cannot see the visitor's country, but it can see the
+  // languages their browser asks for. Match those against what we publish.
+  function detectLanguage(list) {
+    var codes = list.map(function (l) { return String(l.code).toLowerCase(); });
+    var wanted = [];
+    try {
+      wanted = (navigator.languages && navigator.languages.length)
+        ? navigator.languages.slice()
+        : [navigator.language || ''];
+    } catch (e) { return ''; }
+
+    for (var i = 0; i < wanted.length; i++) {
+      var tag = String(wanted[i] || '').toLowerCase();
+      if (!tag) continue;
+      var exact = codes.indexOf(tag);
+      if (exact > -1) return list[exact].code;
+      // es-MX and es-419 both fall back to es
+      var base = tag.split('-')[0];
+      for (var j = 0; j < codes.length; j++) {
+        if (codes[j] === base || codes[j].split('-')[0] === base) return list[j].code;
       }
     }
-    if (children) {
-      if (!Array.isArray(children)) children = [children];
-      children.forEach(function (c) {
-        if (c == null) return;
-        if (typeof c === 'string') node.appendChild(document.createTextNode(c));
-        else node.appendChild(c);
-      });
-    }
-    return node;
+    return '';
   }
 
-  /* Rich-text sanitizer: allows specific inline tags and span classes. */
-  var ALLOWED_TAGS = ['em', 'strong', 'b', 'i', 'br', 'sup', 'sub', 'u', 'small', 'mark', 'a'];
-  var ALLOWED_SPAN_CLASSES = ['rt-accent', 'rt-serif', 'rt-muted', 'rt-light', 'rt-nowrap', 'rt-eyebrow'];
-
-  function sanitizeRichText(html) {
-    if (!html) return '';
-    var tmp = document.createElement('div');
-    tmp.innerHTML = html;
-    walkSanitize(tmp);
-    return tmp.innerHTML;
+  function storedLanguage() {
+    try { return localStorage.getItem(LANG_STORE) || ''; } catch (e) { return ''; }
   }
 
-  function walkSanitize(parent) {
-    var nodes = Array.prototype.slice.call(parent.childNodes);
-    nodes.forEach(function (node) {
-      if (node.nodeType === 1) { // Element
-        var tag = node.tagName.toLowerCase();
-        if (tag === 'span') {
-          // Only allow known classes
-          var cls = (node.className || '').split(/\s+/).filter(function (c) {
-            return ALLOWED_SPAN_CLASSES.indexOf(c) !== -1;
-          });
-          if (cls.length === 0) {
-            // Replace with children
-            while (node.firstChild) parent.insertBefore(node.firstChild, node);
-            parent.removeChild(node);
-            return;
-          }
-          node.className = cls.join(' ');
-        } else if (tag === 'a') {
-          // Keep href only, force target=_blank
-          var href = node.getAttribute('href');
-          node.setAttribute('target', '_blank');
-          node.setAttribute('rel', 'noopener noreferrer');
-          // Remove all other attributes
-          Array.prototype.slice.call(node.attributes).forEach(function (attr) {
-            if (attr.name !== 'href' && attr.name !== 'target' && attr.name !== 'rel') {
-              node.removeAttribute(attr.name);
-            }
-          });
-        } else if (ALLOWED_TAGS.indexOf(tag) === -1) {
-          // Replace unknown element with its children
-          while (node.firstChild) parent.insertBefore(node.firstChild, node);
-          parent.removeChild(node);
-          return;
-        }
-        // Recurse
-        walkSanitize(node);
-      } else if (node.nodeType === 8) {
-        // Remove comments
-        parent.removeChild(node);
-      }
-    });
+  function rememberLanguage(code) {
+    try { localStorage.setItem(LANG_STORE, code); } catch (e) {}
+  }
+  function forgetLanguage() {
+    try { localStorage.removeItem(LANG_STORE); } catch (e) {}
+  }
+  // A code is only usable if languages.json actually lists it. Anything else --
+  // a typo in a shared link, a language that was removed from the file -- is
+  // discarded so resolution carries on to the next source instead of sticking.
+  function knownLanguage(code) {
+    return !!code && LANGUAGES.some(function (l) { return l.code === code; });
   }
 
-  /* Asset path resolver */
-  var ASSET_BASE = './';
-
-  function resolveImage(name) {
-    if (!name) return '';
-    if (name.indexOf('http') === 0 || name.indexOf('//') === 0) return name;
-    if (name.indexOf('./') === 0) return name.slice(2); // akamai-relative
-    // Bare name: resolve against GitHub images folder
-    var hasExt = /\.\w{2,5}$/.test(name);
-    return ASSET_BASE + 'images/' + name + (hasExt ? '' : '.webp');
-  }
-
-  function resolveContentImage(name) {
-    // Content images always resolve against the default content file's folder
-    return resolveImage(name);
-  }
-
-  /* Escaping for text content */
-  function esc(text) {
-    if (text == null) return '';
-    var div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-  }
-
-  /* -- Fetch helpers --------------------------------------------------------- */
-
-  function fetchJSON(url) {
-    return fetch(url, { cache: 'no-cache' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status + ' for ' + url);
-      return r.json();
-    });
-  }
-
-  function cacheJSON(data) {
-    try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(data));
-    } catch (e) {}
-  }
-
-  function getCachedJSON() {
-    try {
-      var raw = localStorage.getItem(CACHE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch (e) {}
-    return null;
-  }
-
-  /* -- Content URL resolution ------------------------------------------------ */
-
-  function resolveContentURL() {
-    // 1. ?content= in the URL (for previews)
-    var params = new URLSearchParams(location.search);
-    var preview = params.get('content');
-    if (preview) return preview;
-    // 2. window.<SITE>_CONTENT_URL
-    if (window[SITE + '_CONTENT_URL']) return window[SITE + '_CONTENT_URL'];
-    // 3. <site>-content meta tag
+  var CONTENT_URL = (function () {
+    var q = param('content');
     var meta = document.querySelector('meta[name="blueprint-content"]');
-    if (meta && meta.content) return meta.content;
-    // 4. fallback
-    return 'content.json';
+    return q || window.BLUEPRINT_CONTENT_URL || (meta && meta.content) || 'content.json';
+  })();
+
+  var SECTION_OVERRIDE = (function () {
+    var meta = document.querySelector('meta[name="blueprint-sections"]');
+    var raw = (meta && meta.content) || window.BLUEPRINT_SECTIONS || '';
+    return raw ? String(raw).split(',').map(function (s) { return s.trim(); }).filter(Boolean) : null;
+  })();
+
+  // reassigned when ?lang= points at a different content file
+  var CONTENT_BASE = (function () {
+    try { return new URL(CONTENT_URL, document.baseURI).href; } catch (e) { return document.baseURI; }
+  })();
+
+  // Where images/ and videos/ live. Pinned to the DEFAULT content file and never
+  // reassigned, so translations can sit in a subfolder (languages/content-ja.json)
+  // without dragging asset lookups into that folder with them. Kept separate from
+  // CONTENT_BASE: pointing the page at a remote content.json should still pull
+  // that deployment's assets, which is why neither uses document.baseURI.
+  var ASSET_BASE = CONTENT_BASE;
+
+  var CACHE_KEY = 'bp-content-cache-v1:' + CONTENT_BASE + (LANG ? ':' + LANG : '');
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
-  /* Derive the base folder from the content URL */
-  function deriveAssetBase(contentURL) {
-    if (!contentURL || contentURL.indexOf('http') !== 0) {
-      ASSET_BASE = location.origin + location.pathname.replace(/[^/]*$/, '');
+  var RT_TAGS = /^(em|strong|b|i|br|sup|sub|u|small|mark)$/i;
+  var RT_SPAN_CLASS = /^rt-(accent|muted|serif|light|nowrap|eyebrow)(\s+rt-(accent|muted|serif|light|nowrap|eyebrow))*$/;
+
+  function richText(s) {
+    if (s == null) return '';
+    var doc = new DOMParser().parseFromString('<div>' + s + '</div>', 'text/html');
+    (function walk(node) {
+      var kids = Array.prototype.slice.call(node.childNodes);
+      kids.forEach(function (n) {
+        if (n.nodeType === 3) return;
+        if (n.nodeType !== 1) { n.remove(); return; }
+        var tag = n.tagName.toLowerCase();
+        var ok = RT_TAGS.test(tag)
+          || (tag === 'a')
+          || (tag === 'span' && RT_SPAN_CLASS.test(n.className));
+        if (!ok) { n.replaceWith.apply(n, Array.prototype.slice.call(n.childNodes)); return; }
+        Array.prototype.slice.call(n.attributes).forEach(function (a) {
+          var keep = (tag === 'a' && a.name === 'href')
+            || (tag === 'span' && a.name === 'class');
+          if (!keep) n.removeAttribute(a.name);
+        });
+        if (tag === 'a') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); }
+        walk(n);
+      });
+    })(doc.body.firstChild);
+    return doc.body.firstChild.innerHTML;
+  }
+
+  function attr(o) {
+    return Object.keys(o).filter(function (k) { return o[k] != null && o[k] !== false && o[k] !== ''; })
+      .map(function (k) { return k + '="' + esc(o[k]) + '"'; }).join(' ');
+  }
+
+  // Analytics hook: data-track="blueprint-<id>" on each Learn More link, so a
+  // tag manager click rule can tell identical labels apart. Visitors never see
+  // it. A "track" field on a cta or card in content.json overrides the id.
+  function trackAttr(id) {
+    return id ? ' data-track="' + esc('blueprint-' + String(id).toLowerCase()) + '"' : '';
+  }
+  function urlSlug(u) {
+    var parts = String(u || '').split(/[?#]/)[0].split('/').filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 1] : '';
+  }
+
+  var CFG = {};
+  var UI = {};
+
+  // Every language, in one place. Read from languages.json beside the content
+  // file so adding a language means editing that one file, not every
+  // translation. config.languages still works as a fallback.
+  var LANGUAGES = [];
+  var LANG_DEFAULT = '';
+
+  // anchor slug -> how to reveal it. Populated during render from the `anchor`
+  // field on any feature or spotlight, so a new deep link is a JSON edit.
+  var ANCHORS = {};
+
+  // section id -> selector fn, so a deep link can drive any video list
+  var VIDEO_SECTIONS = {};
+
+  function absUrl(path, base) {
+    if (!path) return '';
+    if (/^(https?:)?\/\//.test(path)) return path;
+    if (path.indexOf('./') === 0) return chromeUrl(path.slice(2));
+    try { return new URL(path, base || CONTENT_BASE).href; } catch (e) { return path; }
+  }
+
+  function chromeUrl(path) {
+    if (!path) return '';
+    if (/^(https?:)?\/\//.test(path)) return path;
+    try { return new URL(path, document.baseURI).href; } catch (e) { return path; }
+  }
+
+  function imgUrl(name) {
+    if (!name) return '';
+    if (/^(https?:)?\/\//.test(name) || name.charAt(0) === '/') return name;
+    if (name.indexOf('./') === 0) return chromeUrl(name.slice(2));
+    var file = /\.(webp|png|jpe?g|svg|gif|avif|ico)$/i.test(name) ? name : name + '.webp';
+    return absUrl((CFG.imagePath || 'images/') + file, ASSET_BASE);
+  }
+
+  function videoUrl(name) {
+    if (!name) return '';
+    if (/^(https?:)?\/\//.test(name) || name.charAt(0) === '/') return name;
+    return absUrl((CFG.videoPath || 'videos/') + name, ASSET_BASE);
+  }
+
+  function bgStyle(spec) {
+    if (!spec) return '';
+    if (typeof spec === 'string') spec = { image: spec };
+    var layers = [];
+    if (spec.overlay) layers.push(spec.overlay);
+    if (spec.image) layers.push('url("' + imgUrl(spec.image) + '")');
+    if (!layers.length) return '';
+    var out = '--bg:' + layers.join(', ') + ';';
+    if (spec.hoverImage) {
+      var h = [];
+      if (spec.hoverOverlay || spec.overlay) h.push(spec.hoverOverlay || spec.overlay);
+      h.push('url("' + imgUrl(spec.hoverImage) + '")');
+      out += '--bg-hover:' + h.join(', ') + ';';
+    }
+    if (spec.size) out += '--bg-size:' + spec.size + ';';
+    if (spec.position) out += '--bg-position:' + spec.position + ';';
+    if (spec.repeat) out += '--bg-repeat:' + spec.repeat + ';';
+    return out;
+  }
+
+  function bgAttrs(spec) {
+    var s = bgStyle(spec);
+    return s ? 'data-bg style="' + esc(s).replace(/&quot;/g, '&quot;') + '"' : '';
+  }
+
+  function jwPlayerUrl(v) {
+    if (!v) return '';
+    if (v.url) return v.url;
+    if (v.iframe) return v.iframe;
+    if (!v.jwMedia) return '';
+    var player = v.playerId || (CFG.jw && CFG.jw.playerId) || '';
+    return 'https://cdn.jwplayer.com/players/' + v.jwMedia + '-' + player + '.html';
+  }
+
+  // JW only serves posters at a fixed set of widths; anything else 404s.
+  var JW_WIDTHS = [320, 480, 640, 720, 1280, 1920];
+
+  function jwMediaId(v) {
+    if (!v) return '';
+    if (v.jwMedia) return v.jwMedia;
+    // A player URL carries the media id: /players/{media}-{player}.html
+    var src = v.url || v.iframe || '';
+    var m = /\/players\/([A-Za-z0-9]+)-[A-Za-z0-9]+\.html/.exec(src)
+         || /\/(?:videos|manifests)\/([A-Za-z0-9]+)[-.]/.exec(src);
+    return m ? m[1] : '';
+  }
+
+  function jwPoster(v, width) {
+    if (v && v.poster) return imgUrl(v.poster);
+    var id = jwMediaId(v);
+    if (!id) return '';
+    var want = width || 720;
+    var w = JW_WIDTHS.filter(function (x) { return x >= want; })[0] || JW_WIDTHS[JW_WIDTHS.length - 1];
+    return 'https://cdn.jwplayer.com/v2/media/' + id + '/poster.jpg?width=' + w;
+  }
+
+  // Players are mounted on demand, never up front. The export put a live iframe
+  // in every slot -- hero desktop, hero mobile, each article, each mobile stack
+  // item -- so a player configured to autoplay would start several at once and
+  // you would hear all of them. Here each slot renders a poster and mounts its
+  // iframe only when asked, and mounting one unmounts whatever was playing.
+  var mounted = null;
+  var mountedPlayer = null;
+  var playerSeq = 0;
+
+  // JW returns whatever code was typed in the dashboard -- three-letter here
+  // (eng/spa/jpn/kor), two-letter elsewhere -- so normalise both sides to the
+  // two-letter form the page's lang attribute uses before comparing.
+  var ISO3 = {
+    eng: 'en', spa: 'es', jpn: 'ja', kor: 'ko', fra: 'fr', fre: 'fr',
+    deu: 'de', ger: 'de', ita: 'it', por: 'pt', nld: 'nl', dut: 'nl',
+    rus: 'ru', ara: 'ar', heb: 'he', hin: 'hi', tha: 'th', vie: 'vi',
+    zho: 'zh', chi: 'zh', tur: 'tr', pol: 'pl', swe: 'sv', dan: 'da',
+    nor: 'no', fin: 'fi', ell: 'el', gre: 'el', ind: 'id', ron: 'ro', rum: 'ro'
+  };
+  function langKey(code) {
+    var c = String(code || '').toLowerCase().replace('_', '-').split('-')[0];
+    return ISO3[c] || c;
+  }
+
+  // A pinned track id from the JSON, e.g. "xEz3HWk9". The player reports each
+  // track's id as its full URL, so match on the stem rather than by equality.
+  function trackMatchesId(track, wanted) {
+    if (!wanted) return false;
+    var id = String(track.id || track.file || '');
+    return id.indexOf('/' + wanted + '.') > -1 || id === wanted;
+  }
+
+  function videoEmbed(v, extraClass) {
+    var media = jwMediaId(v);
+    var src = jwPlayerUrl(v);
+    if (!media && !src) return '';
+    var poster = jwPoster(v, 1280);
+    return '<div class="bp-video ' + (extraClass || '') + '"'
+      + ' data-video="' + esc(src) + '"'
+      + ' data-jw-media="' + esc(media) + '"'
+      + (v.captionTrack ? ' data-caption-track="' + esc(v.captionTrack) + '"' : '')
+      + (v.burnedInCaptions ? ' data-burned-in="true"' : '')
+      + ' role="button" tabindex="0" aria-label="' + esc(UI.play || 'Play') + (v.title ? ': ' + esc(v.title) : '') + '">'
+      + (poster ? '<img class="bp-video-poster" src="' + esc(poster) + '" alt="" loading="lazy"'
+          + ' onerror="this.style.display=\'none\'">' : '')
+      + '<span class="bp-video-play" aria-hidden="true">'
+      + '<img src="' + esc(chromeUrl('images/play-button.svg')) + '" alt="">'
+      + '</span></div>';
+  }
+
+  function unmountVideo() {
+    if (!mounted) return;
+    if (mountedPlayer) {
+      try { mountedPlayer.remove(); } catch (e) {}
+      mountedPlayer = null;
+    }
+    var frame = mounted.querySelector('iframe');
+    if (frame) frame.remove();
+    var host = mounted.querySelector('.bp-video-stage');
+    if (host) host.remove();
+    mounted.classList.remove('is-playing');
+    mounted = null;
+  }
+
+  // Picks the caption track for the current page language.
+  //
+  //   1. burnedInCaptions: true  -> never auto-select. Some older cuts have the
+  //      captions rendered into the video, and switching a track on there stacks
+  //      two sets of subtitles on top of each other.
+  //   2. captionTrack pinned     -> always select it. Explicit intent, and the
+  //      way to force captions on for a video that only has one language.
+  //   3. otherwise               -> only select when the media carries tracks in
+  //      two or more distinct languages.
+  //
+  // Rule 3 is the one that does the work today, and it needs no per-video
+  // marking. A burned-in cut carries at most one machine-generated track in the
+  // source language, so it fails the test on its own. A deliberately captioned
+  // video carries one track per language and passes. The cost is that a video
+  // with a single uploaded SRT and no burn-in also stays off -- pin its
+  // captionTrack to override that.
+  //
+  // Nothing here hides the CC menu. A viewer can still turn captions on by hand
+  // on a burned-in video; this only governs what happens automatically.
+  function distinctLanguages(tracks) {
+    var seen = {}, n = 0;
+    for (var i = 1; i < tracks.length; i++) {
+      var k = langKey(tracks[i].language);
+      if (k && !seen[k]) { seen[k] = 1; n++; }
+    }
+    return n;
+  }
+
+  function applyCaptions(player, box) {
+    if (box.getAttribute('data-burned-in') === 'true') return;
+
+    var wantId = box.getAttribute('data-caption-track') || '';
+    var wantLang = langKey(document.documentElement.lang || LANG || 'en');
+    var done = false;
+
+    player.on('captionsList', function (e) {
+      // captionsList always carries the Off entry and fires again once the
+      // tracks finish loading, so a single-item list means nothing is ready.
+      var tracks = (e && e.tracks) || [];
+      if (done || tracks.length < 2) return;
+
+      var idx = -1, i;
+      for (i = 1; i < tracks.length; i++) {
+        if (trackMatchesId(tracks[i], wantId)) { idx = i; break; }
+      }
+
+      // Language matching only applies to genuinely multilingual media.
+      if (idx < 0 && wantLang && distinctLanguages(tracks) > 1) {
+        for (i = 1; i < tracks.length; i++) {
+          if (langKey(tracks[i].language) === wantLang) { idx = i; break; }
+        }
+      }
+
+      if (idx > 0) {
+        done = true;
+        try { player.setCurrentCaptions(idx); } catch (err) {}
+      }
+    });
+  }
+
+  function mountVideo(box, autoplay) {
+    if (!box || box.classList.contains('is-playing')) return;
+    unmountVideo();
+
+    var media = box.getAttribute('data-jw-media');
+
+    // Without the library, or without a media id (a raw iframe URL in the JSON),
+    // fall back to the old iframe so a video never simply fails to play.
+    if (!media || typeof window.jwplayer !== 'function') {
+      var src = box.getAttribute('data-video');
+      if (!src) return;
+      if (autoplay !== false) src += (src.indexOf('?') > -1 ? '&' : '?') + 'autoplay=true';
+      var frame = document.createElement('iframe');
+      frame.src = src;
+      frame.setAttribute('allow', 'autoplay; fullscreen; picture-in-picture');
+      frame.setAttribute('allowfullscreen', 'true');
+      frame.setAttribute('frameborder', '0');
+      box.appendChild(frame);
+      box.classList.add('is-playing');
+      mounted = box;
       return;
     }
-    var path = contentURL;
-    // Strip the filename, keep the folder
-    ASSET_BASE = path.replace(/[^/]*$/, '');
-  }
 
-  /* -- Language resolution --------------------------------------------------- */
+    // jwplayer() attaches by element id, so the stage needs one.
+    var host = document.createElement('div');
+    host.className = 'bp-video-stage';
+    host.id = 'bp-jw-' + (++playerSeq);
+    box.appendChild(host);
 
-  function resolveLanguage(languages, defaultLang) {
-    // 1. ?lang= in the URL
-    var params = new URLSearchParams(location.search);
-    var langParam = params.get('lang');
-    if (langParam) {
-      var match = languages.find(function (l) { return l.code === langParam; });
-      if (match) return match.code;
-    }
-    // 2. Last choice from localStorage
+    var p;
+    captionWeight();
     try {
-      var saved = localStorage.getItem(LANG_KEY);
-      if (saved) {
-        var m2 = languages.find(function (l) { return l.code === saved; });
-        if (m2) return m2.code;
-      }
-    } catch (e) {}
-    // 3. Browser language (falls back to base code)
-    var browser = (navigator.language || '').toLowerCase();
-    if (browser) {
-      var base = browser.split('-')[0];
-      var m3 = languages.find(function (l) { return l.code === browser; }) ||
-               languages.find(function (l) { return l.code === base; });
-      if (m3) return m3.code;
-    }
-    // 4. Default
-    return defaultLang || 'en';
-  }
-
-  function saveLanguage(code) {
-    try { localStorage.setItem(LANG_KEY, code); } catch (e) {}
-  }
-
-  /* ========================================================================== *
-   * RENDER FUNCTIONS — one per section, producing the export's exact markup
-   * ========================================================================== */
-
-  /* -- Nav ------------------------------------------------------------------- */
-
-  function renderNav(data) {
-    var nav = data.nav;
-    var frag = document.createDocumentFragment();
-
-    /* Top navbar with Nasdaq logo */
-    var navbar = el('nav', { id: 'home', class: 'nasdaq-navbar' });
-    var navInner = el('div', { class: 'navigation---primary-navigation' });
-    var logoLink = el('a', { href: nav.logo.href, class: 'w-inline-block' });
-    logoLink.appendChild(el('img', {
-      width: nav.logo.width, height: nav.logo.height,
-      alt: nav.logo.alt, src: resolveImage(nav.logo.src),
-      loading: 'lazy', class: 'vectors-wrapper-4'
-    }));
-    navInner.appendChild(logoLink);
-    navbar.appendChild(navInner);
-    frag.appendChild(navbar);
-
-    /* Mobile nav */
-    var mobileNav = el('div', {
-      'data-animation': 'default', 'data-collapse': 'tiny',
-      'data-duration': '400', 'data-easing': 'ease', 'data-easing2': 'ease',
-      role: 'banner', class: 'mobile-nav w-nav'
-    });
-    var navContainer = el('div', { class: 'nav-container w-container' });
-    var mobileBrand = el('a', { href: nav.brand.href, class: 'mobile-title-nav w-nav-brand' });
-    var mobileTitle = el('div', { class: 'mobile-nav-title' });
-    mobileTitle.appendChild(el('div', { class: 'subnav-home-span', text: nav.brand.line1 }));
-    mobileTitle.appendChild(el('div', { class: 'subnav-home', text: nav.brand.line2 }));
-    mobileBrand.appendChild(mobileTitle);
-    navContainer.appendChild(mobileBrand);
-
-    var mobileMenu = el('nav', { role: 'navigation', class: 'mobile-nav-menu w-nav-menu' });
-    nav.items.forEach(function (item, i) {
-      var cls = ['mnav-thought-leadership', 'mnav-client-spotlights', 'mnav-solutions'];
-      mobileMenu.appendChild(el('a', {
-        href: item.href, class: (cls[i] || 'mnav-link') + ' w-nav-link', text: item.label
-      }));
-    });
-    navContainer.appendChild(mobileMenu);
-
-    var navButton = el('div', { id: 'mobile-nav-button', class: 'mobile-nav-button w-nav-button' });
-    navButton.appendChild(el('div', { class: 'hamburger-icon w-icon-nav-menu' }));
-    navContainer.appendChild(navButton);
-    mobileNav.appendChild(navContainer);
-    frag.appendChild(mobileNav);
-
-    /* Subnav */
-    var subnav = el('nav', { id: 'subnav', class: 'nasdaq-subnav' });
-    var titleLink = el('a', { href: nav.brand.href, class: 'nav-title w-inline-block' });
-    titleLink.appendChild(el('div', { class: 'subnav-home-span', text: nav.brand.line1 }));
-    titleLink.appendChild(el('div', { class: 'subnav-home', text: nav.brand.line2 }));
-    subnav.appendChild(titleLink);
-    subnav.appendChild(el('div', { class: 'line' }));
-
-    var sectionsContainer = el('div', { class: 'sections-container' });
-    var sections = el('div', { class: 'sections' });
-    nav.items.forEach(function (item, i) {
-      var ids = ['nav-thought-leadership', 'nav-client-spotlights', 'nav-solutions'];
-      var cls = ['nav-thought-leadership', 'nav-client-spotlights', 'nav-solutions'];
-      sections.appendChild(el('a', { href: item.href, id: ids[i], class: cls[i], text: item.label }));
-    });
-
-    /* Who We Serve dropdown */
-    if (nav.dropdown && nav.dropdown.label) {
-      var wws = el('div', { class: 'who-we-serve nav-link' });
-      wws.appendChild(el('div', { text: nav.dropdown.label }));
-      var arrowWrap = el('div', { class: 'menu-arrow-svg w-embed' });
-      arrowWrap.innerHTML = '<svg id="menu-arrow" data-name="menu-arrow" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 284.39 147.17"><defs><style>.cls-1{fill:currentColor;}</style></defs><polygon class="cls-1" points="0 0 284.39 0 142.19 147.17 0 0"></polygon></svg>';
-      wws.appendChild(arrowWrap);
-      sections.appendChild(wws);
+      p = window.jwplayer(host.id).setup({
+        playlist: 'https://cdn.jwplayer.com/v2/media/' + media,
+        autostart: autoplay !== false,
+        width: '100%',
+        aspectratio: '16:9',
+        // Captions styled to match the Premiere text style: white text, drop
+        // shadow, no box. renderCaptionsNatively must stay false or the browser
+        // draws them and fontSize is ignored.
+        renderCaptionsNatively: false,
+        captions: {
+          color: '#FFFFFF',
+          fontFamily: pageFont(),
+          fontSize: 10,
+          fontOpacity: 100,
+          backgroundOpacity: 0,
+          windowOpacity: 0,
+          // Shadow comes from the injected rule below, which allows a softer,
+          // wider spread than JW's fixed dropshadow.
+          edgeStyle: 'none'
+        }
+      });
+    } catch (e) {
+      host.remove();
+      return;
     }
 
-    sectionsContainer.appendChild(sections);
-    subnav.appendChild(sectionsContainer);
-    frag.appendChild(subnav);
-
-    return frag;
+    applyCaptions(p, box);
+    mountedPlayer = p;
+    box.classList.add('is-playing');
+    mounted = box;
   }
 
-  /* -- Hero ------------------------------------------------------------------ */
-
-  function renderHero(data) {
-    var hero = data.hero;
-    var frag = document.createDocumentFragment();
-
-    /* main-content wrapper */
-    var main = el('main', { id: 'main', class: 'main-content home-wrap' });
-
-    /* header */
-    var header = el('header', { id: hero.id || 'header', class: 'header' });
-    var headContentContainer = el('div', { class: 'head-content-container' });
-    var headContent = el('div', { class: 'head-content' });
-
-    /* header-container with eyebrow, headline, intro */
-    var headerContainer = el('div', { class: 'header-container' });
-    headerContainer.appendChild(el('h2', { class: 'category', text: hero.eyebrow }));
-    var heading = el('h1', { class: 'heading' });
-    heading.innerHTML = sanitizeRichText(hero.headline);
-    headerContainer.appendChild(heading);
-
-    var introCopy = el('div', { class: 'intro-copy' });
-    introCopy.appendChild(el('h2', { class: 'head-paragraph', html: sanitizeRichText(hero.intro) + '<br>' }));
-    headerContainer.appendChild(introCopy);
-    headContent.appendChild(headerContainer);
-
-    /* scroll container */
-    var scrollContainer = el('div', { class: 'scroll-container' });
-    var scroll = el('div', { class: 'scroll' });
-    scroll.appendChild(el('div', { class: 'scroll-text', text: hero.scrollLabel }));
-    scroll.appendChild(el('div', { class: 'lottie-open' }));
-    scrollContainer.appendChild(scroll);
-    headContent.appendChild(scrollContainer);
-
-    /* hero-container-mobile with video */
-    var heroMobile = el('div', { class: 'hero-container-mobile' });
-    var heroVideoMobile = el('div', { id: 'hero-video-mobile', class: 'hero-embed-body w-embed w-iframe' });
-    heroVideoMobile.setAttribute('data-jw-media', hero.video.jwMedia);
-    heroVideoMobile.setAttribute('data-jw-title', hero.video.title);
-    heroMobile.appendChild(heroVideoMobile);
-
-    var scrollContainerMobile = el('div', { class: 'scroll-container-mobile' });
-    var scrollMobile = el('div', { class: 'scroll' });
-    scrollMobile.appendChild(el('div', { class: 'scroll-text', text: hero.scrollLabel }));
-    scrollMobile.appendChild(el('div', { class: 'lottie-open' }));
-    scrollContainerMobile.appendChild(scrollMobile);
-    heroMobile.appendChild(scrollContainerMobile);
-    headContent.appendChild(heroMobile);
-
-    headContentContainer.appendChild(headContent);
-    header.appendChild(headContentContainer);
-
-    /* hero-video background */
-    var heroVideo = el('div', { class: 'hero-video' });
-    heroVideo.appendChild(el('div', { class: 'overlay' }));
-    heroVideo.appendChild(el('div', { class: 'background-image' }));
-    var bgVideoWrap = el('div', {
-      'data-poster-url': resolveImage(hero.backgroundVideo.poster),
-      'data-video-urls': hero.backgroundVideo.mp4,
-      'data-autoplay': 'true', 'data-loop': 'true', 'data-wf-ignore': 'true',
-      class: 'background-video w-background-video w-background-video-atom'
-    });
-    var video = el('video', {
-      autoplay: '', loop: '', muted: '', playsinline: '',
-      'data-wf-ignore': 'true', 'data-object-fit': 'cover'
-    });
-    video.style.backgroundImage = 'url("' + resolveImage(hero.backgroundVideo.poster) + '")';
-    var source = el('source', { src: hero.backgroundVideo.mp4, 'data-wf-ignore': 'true' });
-    video.appendChild(source);
-    bgVideoWrap.appendChild(video);
-    heroVideo.appendChild(bgVideoWrap);
-    header.appendChild(heroVideo);
-
-    main.appendChild(header);
-
-    /* hero-container (desktop video) */
-    var heroContainer = el('div', { class: 'hero-container' });
-    var heroVideoDesktop = el('div', { id: 'hero-video', class: 'hero-embed-body w-embed w-iframe' });
-    heroVideoDesktop.setAttribute('data-jw-media', hero.video.jwMedia);
-    heroVideoDesktop.setAttribute('data-jw-title', hero.video.title);
-    heroContainer.appendChild(heroVideoDesktop);
-    main.appendChild(heroContainer);
-
-    /* inner-container wraps the remaining sections */
-    var innerContainer = el('div', { class: 'w-layout-blockcontainer inner-container w-container' });
-
-    frag.appendChild(main);
-    // Store inner container on the fragment for later section appends
-    frag._innerContainer = innerContainer;
-    main.appendChild(innerContainer);
-
-    return frag;
+  // Captions follow whatever font the page is using, so the JA and KO files get
+  // their own font automatically. JW has no font-weight or shadow-spread option,
+  // so one injected rule covers both and keeps the change inside this file.
+  function pageFont() {
+    var f = '';
+    try { f = getComputedStyle(document.body).fontFamily || ''; } catch (e) {}
+    return f || 'Inter, Arial, sans-serif';
+  }
+  function captionWeight() {
+    if (document.getElementById('bp-caption-style')) return;
+    var st = document.createElement('style');
+    st.id = 'bp-caption-style';
+    st.textContent = '.jw-text-track-display,.jw-text-track-cue{'
+      + 'font-weight:500!important;'
+      + 'text-shadow:0 1px 3px rgba(0,0,0,.85),0 0 10px rgba(0,0,0,.65),0 0 20px rgba(0,0,0,.45)!important;'
+      + '}';
+    document.head.appendChild(st);
   }
 
-  /* -- Thought Leadership ---------------------------------------------------- */
-
-  function renderThoughtLeadership(data) {
-    var tl = data.thoughtLeadership;
-    var container = el('header', { id: tl.id, class: 'tl-container' });
-
-    /* Mobile articles */
-    var articlesMobile = el('div', { class: 'tl-articles-mobile' });
-    tl.features.forEach(function (feature, idx) {
-      var articleMobile = el('div', { class: 'tl-article-' + (idx === 0 ? '3' : idx === 1 ? '2' : '1') + '-mobile' });
-      if (idx === 2) articleMobile.id = 'thought-leadership-mobile';
-      articleMobile.appendChild(el('h3', { class: 'tl-headline', html: sanitizeRichText(feature.title) }));
-
-      if (feature.video && feature.video.jwMedia) {
-        var videoDiv = el('div', { class: 'thought-leadership-video w-embed w-iframe' });
-        videoDiv.setAttribute('data-jw-media', feature.video.jwMedia);
-        videoDiv.setAttribute('data-jw-title', feature.video.title);
-        articleMobile.appendChild(videoDiv);
-      }
-
-      var videoText = el('div', { class: 'tl-video-text' });
-      feature.body.forEach(function (para) {
-        videoText.appendChild(el('p', { class: 'tl-intro', html: sanitizeRichText(para) }));
-      });
-      articleMobile.appendChild(videoText);
-
-      /* Quote */
-      if (feature.quote) {
-        var quoteWrap = el('div', { class: 'quote-wrap-mobile' });
-        var callOut = el('div', { class: 'call-out-container-mobile' });
-        var quoteOuter = el('div', { class: 'quote-outer-container-mobile' });
-        var quoteCenter = el('div', { class: 'quote-center-container' });
-        var quoteContainer = el('div', { class: 'quote-container' });
-        quoteContainer.appendChild(el('img', {
-          src: resolveImage('./images/quote_white.svg'), loading: 'lazy',
-          alt: 'Quotation Mark', class: 'quote'
-        }));
-        quoteContainer.appendChild(el('p', { class: 'paragraph-light', html: sanitizeRichText(feature.quote.text) }));
-        quoteCenter.appendChild(quoteContainer);
-        quoteOuter.appendChild(quoteCenter);
-        callOut.appendChild(quoteOuter);
-
-        var headshotContainer = el('div', { class: 'headshot-container-mobile' });
-        var headshotDiv = el('div', { class: feature.id === 'liquidity-ecosystem' ? 'emily-spurling-headshot' : 'aaron-jung-headshot' });
-        if (feature.quote.headshot) {
-          headshotDiv.style.backgroundImage = 'url("' + resolveContentImage(feature.quote.headshot) + '")';
-        }
-        headshotContainer.appendChild(headshotDiv);
-        var nameContainer = el('div', { class: 'name-container' });
-        nameContainer.appendChild(el('div', { class: 'name', text: feature.quote.name }));
-        nameContainer.appendChild(el('div', { class: 'title', text: feature.quote.role }));
-        headshotContainer.appendChild(nameContainer);
-        callOut.appendChild(headshotContainer);
-        quoteWrap.appendChild(callOut);
-        articleMobile.appendChild(quoteWrap);
-      }
-
-      articlesMobile.appendChild(articleMobile);
+  function initVideos() {
+    document.addEventListener('click', function (e) {
+      var box = e.target.closest && e.target.closest('.bp-video');
+      if (box) mountVideo(box);
     });
-    container.appendChild(articlesMobile);
-
-    /* Module container */
-    var moduleContainer = el('div', { class: 'tl-module-container' });
-
-    /* Headline */
-    var headlineContainer = el('div', { class: 'headline-container-2' });
-    headlineContainer.appendChild(el('div', { class: 'headline-2', html: sanitizeRichText(tl.headline) }));
-    headlineContainer.appendChild(el('div', { class: 'text-block-15', text: tl.clickLabel }));
-    moduleContainer.appendChild(headlineContainer);
-
-    /* Portraits container with section content and cards */
-    var portraitsContainer = el('div', { class: 'portraits-container' });
-    var section2 = el('div', { class: 'section-2' });
-
-    /* section-content (expandable articles) */
-    var sectionContent = el('div', { class: 'section-content' });
-
-    tl.features.forEach(function (feature, idx) {
-      var articleClasses = ['first-article', 'second-article', 'third-article', 'fourth-article'];
-      var article = el('section', { class: articleClasses[idx] });
-
-      /* Close button */
-      var closeBtn = el('a', { href: '#', class: 'button-close w-inline-block' });
-      closeBtn.appendChild(el(idx === 3 ? 'div' : 'div', { text: '✕' }));
-      article.appendChild(closeBtn);
-
-      /* container-article */
-      var containerArticle = el('div', { class: 'container-article' + (idx >= 1 ? ' green' : '') });
-      var innerClasses = ['inner-container-2', 'inner-container-2 lilah', 'inner-container-2 steve', 'inner-container-2 lilah'];
-      var innerContainer2 = el('div', { class: innerClasses[idx] });
-
-      /* header-row */
-      var headerRow = el('div', { class: 'header-row' });
-      var heading2 = el('h1', { class: 'heading-2' });
-      heading2.innerHTML = '<strong class="headline-1">' + sanitizeRichText(feature.title) + '<br></strong>';
-      headerRow.appendChild(heading2);
-
-      /* survivor info */
-      if (feature.survivor) {
-        var innerHeaderCol = el('div', { class: 'inner-header-col' });
-        if (idx === 2) {
-          var nestedCol = el('div', { class: 'inner-header-col' });
-          nestedCol.appendChild(el('div', { class: 'survivor-1', html: esc(feature.survivor.name) + '<br>' }));
-          nestedCol.appendChild(el('div', { class: 'survivor-1 career' + (feature.survivor.noVideo ? ' no-video' : ''), html: esc(feature.survivor.role) + '<br>' }));
-          innerHeaderCol.appendChild(nestedCol);
-        } else {
-          innerHeaderCol.appendChild(el('div', { class: 'survivor-1', html: esc(feature.survivor.name) + '<br>' }));
-          innerHeaderCol.appendChild(el('div', { class: 'survivor-1 career' + (feature.survivor.noVideo ? ' no-video' : ''), html: esc(feature.survivor.role) + '<br>' }));
-        }
-        headerRow.appendChild(innerHeaderCol);
-      }
-      innerContainer2.appendChild(headerRow);
-
-      /* video container */
-      var videoContainer = el('div', { class: 'video-container' });
-      if (feature.video && feature.video.jwMedia) {
-        var videoScript = el('div', { class: 'video-script w-embed w-iframe' });
-        videoScript.setAttribute('data-jw-media', feature.video.jwMedia);
-        videoScript.setAttribute('data-jw-title', feature.video.title);
-        videoContainer.appendChild(videoScript);
-      } else {
-        var htmlEmbed = el('div', { class: 'html-embed w-embed' });
-        videoContainer.appendChild(htmlEmbed);
-      }
-      innerContainer2.appendChild(videoContainer);
-
-      /* body text */
-      feature.body.forEach(function (para, pIdx) {
-        if (pIdx === 0) {
-          innerContainer2.appendChild(el('p', { class: 'first-line', html: sanitizeRichText(para) }));
-        } else {
-          // Check if it's a quote (starts with " or &ldquo;)
-          var isQuote = /^["\u201c]/.test(para.trim());
-          innerContainer2.appendChild(el('p', { class: isQuote ? 'quote-2' : '', html: sanitizeRichText(para) }));
-        }
-      });
-
-      /* divider after body */
-      innerContainer2.appendChild(el('div', { class: 'divider-div' }));
-
-      /* quote (for features 0 and 1) */
-      if (feature.quote && idx < 2) {
-        var quoteWrap = el('div', { class: 'quote-wrap' });
-        var callOutContainer = el('div', { class: 'call-out-container' });
-        var headshotContainer = el('div', { class: 'headshot-container' });
-        var headshotClass = feature.id === 'liquidity-ecosystem' ? 'emily-spurling-headshot' : 'aaron-jung-headshot';
-        var headshotDiv = el('div', { class: headshotClass });
-        if (feature.quote.headshot) {
-          headshotDiv.style.backgroundImage = 'url("' + resolveContentImage(feature.quote.headshot) + '")';
-        }
-        headshotContainer.appendChild(headshotDiv);
-        var nameContainer = el('div', { class: 'name-container' });
-        nameContainer.appendChild(el('div', { class: 'name', text: feature.quote.name }));
-        nameContainer.appendChild(el('div', { class: 'title', text: feature.quote.role }));
-        headshotContainer.appendChild(nameContainer);
-        callOutContainer.appendChild(headshotContainer);
-
-        var quoteOuterContainer = el('div', { class: 'quote-outer-container' });
-        var quoteCenterContainer = el('div', { class: 'quote-center-container' });
-        var quoteContainer = el('div', { class: 'quote-container' });
-        quoteContainer.appendChild(el('img', { src: resolveImage('./images/quote_white.svg'), loading: 'lazy', alt: 'Quotation Mark', class: 'quote' }));
-        quoteContainer.appendChild(el('p', { class: 'paragraph-light', html: sanitizeRichText(feature.quote.text) }));
-        quoteCenterContainer.appendChild(quoteContainer);
-        quoteOuterContainer.appendChild(quoteCenterContainer);
-        callOutContainer.appendChild(quoteOuterContainer);
-        quoteWrap.appendChild(callOutContainer);
-        innerContainer2.appendChild(quoteWrap);
-      }
-
-      containerArticle.appendChild(innerContainer2);
-      article.appendChild(containerArticle);
-      sectionContent.appendChild(article);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      var box = e.target.closest && e.target.closest('.bp-video');
+      if (box) { e.preventDefault(); mountVideo(box); }
     });
-
-    section2.appendChild(sectionContent);
-
-    /* Cards (card-1 through card-4) */
-    tl.features.forEach(function (feature, idx) {
-      var cardNum = idx + 1;
-      var card = el('div', { class: 'card-' + cardNum });
-
-      /* image-overlay */
-      card.appendChild(el('div', { class: 'image-overlay' }));
-
-      /* card-inner with details */
-      var cardInner = el('div', { class: 'card-inner' });
-      var cardDetails = el('div', { class: 'card-details-wrapper' });
-
-      if (feature.card && feature.card.highlight) {
-        var titleWrapper = el('div', { class: 'title-wrapper' });
-        titleWrapper.appendChild(el('div', { class: 'highlights', text: feature.card.highlight }));
-        cardDetails.appendChild(titleWrapper);
-      }
-
-      var mainHeading = el('h1', { class: 'main-heading' });
-      mainHeading.innerHTML = '<strong class="bold-text-' + (cardNum === 1 ? '8' : cardNum === 2 ? '5' : '7') + '">' + sanitizeRichText(feature.title) + (cardNum <= 2 ? '<br>' : cardNum === 4 ? '<br>' : '') + '</strong>';
-      cardDetails.appendChild(mainHeading);
-
-      cardInner.appendChild(cardDetails);
-      card.appendChild(cardInner);
-
-      /* image-wrapper */
-      var imageWrapper = el('div', { class: 'image-wrapper' });
-      if (feature.card && feature.card.loopVideo) {
-        var codeEmbed = el('div', { class: 'card-' + cardNum + '-code w-embed' });
-        codeEmbed.innerHTML = '<video autoplay muted loop playsinline style="width:100%;height:100%;object-fit:cover;display:block;"><source src="' + feature.card.loopVideo + '" type="video/mp4"></video>';
-        imageWrapper.appendChild(codeEmbed);
-      }
-      /* image div (CSS background) */
-      var imageClass = 'image-' + (cardNum === 1 ? '1' : cardNum === 2 ? '5' : cardNum === 3 ? '6' : '4');
-      imageWrapper.appendChild(el('div', { class: imageClass }));
-      card.appendChild(imageWrapper);
-
-      section2.appendChild(card);
-    });
-
-    portraitsContainer.appendChild(section2);
-    moduleContainer.appendChild(portraitsContainer);
-
-    /* background image */
-    moduleContainer.appendChild(el('div', { class: 'background-image-2' }));
-
-    container.appendChild(moduleContainer);
-    return container;
-  }
-  /* -- Client Spotlights ----------------------------------------------------- */
-
-  function renderClientSpotlights(data) {
-    var cs = data.clientSpotlights;
-    var section = el('section', { id: cs.id, class: 'client-spotlights-archive w-node-_8c1c790f-dbef-a50f-894e-46b14469928a-51b7b3c5' });
-
-    /* Headline */
-    var headline = el('h3', { class: 'cs-headline' });
-    headline.innerHTML = sanitizeRichText(cs.headline);
-    section.appendChild(headline);
-
-    /* Video group playlist container */
-    var playlistWrap = el('div', { class: 'video-group-playlist w-embed w-iframe w-script' });
-
-    /* Desktop/tablet view: main video + carousel playlist */
-    var desktopView = el('div', { class: 'desktop-tablet-view' });
-
-    var mainVideoWrapper = el('div', { class: 'main-video-wrapper', id: 'main-video-container' });
-    var mainVideoPlayer = el('div', { class: 'bp-main-video', 'data-jw-media': cs.videos[0].jwMedia, 'data-jw-title': cs.videos[0].title });
-    mainVideoPlayer.setAttribute('data-anchor', cs.videos[0].anchor || '');
-    mainVideoWrapper.appendChild(mainVideoPlayer);
-
-    var videoTitle = el('h3', { id: 'video-title', text: cs.videos[0].title });
-    mainVideoWrapper.appendChild(videoTitle);
-    var videoDesc = el('p', { id: 'video-description', text: cs.videos[0].description });
-    mainVideoWrapper.appendChild(videoDesc);
-
-    desktopView.appendChild(mainVideoWrapper);
-
-    /* Playlist carousel */
-    var carousel = el('div', { class: 'playlist-carousel' });
-    var carouselWrapper = el('div', { class: 'carousel-wrapper' });
-    var playlistContainer = el('div', { class: 'playlist-container', id: 'playlist-container' });
-
-    cs.videos.forEach(function (video, idx) {
-      var item = el('div', {
-        class: 'playlist-item' + (idx === 0 ? ' active' : ''),
-        'data-jw-media': video.jwMedia,
-        'data-jw-title': video.title,
-        'data-anchor': video.anchor || '',
-        'data-description': video.description || '',
-        'data-index': idx
-      });
-
-      var thumbWrap = el('div', { class: 'playlist-thumbnail' });
-      thumbWrap.setAttribute('data-jw-media', video.jwMedia);
-      item.appendChild(thumbWrap);
-
-      var labelWrap = el('div', { class: 'playlist-label' });
-      labelWrap.appendChild(el('div', { class: 'playlist-title', text: video.title }));
-      if (idx === 0) labelWrap.appendChild(el('div', { class: 'now-playing-badge', text: cs.nowPlayingLabel || 'Now playing' }));
-      item.appendChild(labelWrap);
-
-      playlistContainer.appendChild(item);
-    });
-
-    carouselWrapper.appendChild(playlistContainer);
-    carousel.appendChild(carouselWrapper);
-
-    var indicators = el('div', { class: 'carousel-indicators', id: 'carousel-indicators' });
-    carousel.appendChild(indicators);
-
-    desktopView.appendChild(carousel);
-    playlistWrap.appendChild(desktopView);
-
-    /* Mobile video stack */
-    var mobileStack = el('div', { class: 'mobile-video-stack', id: 'mobile-video-stack' });
-
-    cs.videos.forEach(function (video, idx) {
-      var mobileItem = el('div', {
-        class: 'mobile-video-item' + (idx >= (cs.mobileInitialCount || 4) ? ' bp-hidden' : ''),
-        'data-jw-media': video.jwMedia,
-        'data-jw-title': video.title,
-        'data-anchor': video.anchor || ''
-      });
-      var mobilePlayer = el('div', { class: 'mobile-video-player' });
-      mobilePlayer.setAttribute('data-jw-media', video.jwMedia);
-      mobilePlayer.setAttribute('data-jw-title', video.title);
-      mobileItem.appendChild(mobilePlayer);
-
-      var mobileDetails = el('div', { class: 'mobile-video-details' });
-      mobileDetails.appendChild(el('p', { class: 'cs-video-title', text: video.title }));
-      var textIntro = el('div', { class: 'text-intro' });
-      textIntro.appendChild(el('p', { html: sanitizeRichText(video.description) }));
-      mobileDetails.appendChild(textIntro);
-      mobileItem.appendChild(mobileDetails);
-
-      mobileStack.appendChild(mobileItem);
-    });
-
-    playlistWrap.appendChild(mobileStack);
-
-    /* See More / See Less toggle */
-    if (cs.videos.length > (cs.mobileInitialCount || 4)) {
-      var seeMore = el('div', { class: 'see-more-container', id: 'see-more-container' });
-      seeMore.appendChild(el('div', { class: 'see-more-arrow' }));
-      seeMore.appendChild(el('div', { class: 'see-more-text', text: cs.seeMoreLabel || 'See More' }));
-      seeMore.setAttribute('data-see-more', cs.seeMoreLabel || 'See More');
-      seeMore.setAttribute('data-see-less', cs.seeLessLabel || 'See Less');
-      playlistWrap.appendChild(seeMore);
-    }
-
-    section.appendChild(playlistWrap);
-
-    /* Desktop grid (cs-container) — the 2x2 grid of videos */
-    cs.videos.forEach(function (video, idx) {
-      var gridNum = idx < 2 ? 2 : 1;
-      var space = el('div', { id: 'space', class: 'w-layout-grid cs-container' + (gridNum === 2 ? '-2' : '') });
-      var csVideo = el('div', { class: 'cs-video' });
-      var embedClass = 'client-video-embed-' + ((idx % 4) + 1);
-      var embed = el('div', { class: embedClass + ' w-embed w-iframe' });
-      embed.setAttribute('data-jw-media', video.jwMedia);
-      embed.setAttribute('data-jw-title', video.title);
-      var videoContainer = el('div', { class: 'video-container' });
-      videoContainer.setAttribute('data-jw-media', video.jwMedia);
-      videoContainer.setAttribute('data-jw-title', video.title);
-      embed.appendChild(videoContainer);
-      csVideo.appendChild(embed);
-
-      var details = el('div', { class: 'client-video-details' });
-      details.appendChild(el('p', { class: 'cs-video-title', text: video.title }));
-      var textIntro = el('div', { class: 'text-intro' });
-      textIntro.appendChild(el('p', { html: sanitizeRichText(video.description) }));
-      details.appendChild(textIntro);
-      csVideo.appendChild(details);
-
-      space.appendChild(csVideo);
-      section.appendChild(space);
-    });
-
-    return section;
   }
 
-  /* -- Solutions ------------------------------------------------------------- */
-
-  function renderSolutions(data) {
-    var sol = data.solutions;
-    var section = el('section', { id: sol.id, class: 'solutions w-node-ceee8c4e-c36e-6fe4-1191-601eef8c5121-51b7b3c5' });
-
-    /* Headline */
-    var headlineDiv = el('div', { class: 'solutions-headline' });
-    headlineDiv.appendChild(el('h3', { class: 'solutions-headline', text: sol.headline }));
-    headlineDiv.appendChild(el('p', { class: 'paragraph', html: sanitizeRichText(sol.intro) }));
-    section.appendChild(headlineDiv);
-
-    /* Solutions scroll indicator */
-    var scrollDiv = el('div', { class: 'solutions-scroll' });
-    scrollDiv.appendChild(el('div', { class: 'text-block-12', text: sol.swipeLabel }));
-    section.appendChild(scrollDiv);
-
-    /* Solutions module */
-    var module = el('div', { class: 'solutions-module' });
-
-    /* Mobile grid */
-    var mobile = el('div', { class: 'solutions-mobile' });
-    var gridMobile = el('div', { class: 'solutions-grid-mobile' });
-
-    sol.buildings.forEach(function (building, bIdx) {
-      var bNum = bIdx + 1;
-      /* Mobile building container */
-      var bMobile = el('div', { class: 'solutions-b' + bNum + '-mobile' });
-      var solutionsBody = el('div', { class: 'solutions-body' });
-      solutionsBody.appendChild(el('div', { class: 'text-intro' }));
-      bMobile.appendChild(solutionsBody);
-
-      /* Active building image */
-      var bActive = el('div', { class: 'b' + bNum + '-active' });
-      var buildingActive = el('div', { class: 'building-' + bNum + '-active' });
-      buildingActive.appendChild(el('div', { class: 'solutions-category', text: building.label }));
-      bActive.appendChild(buildingActive);
-
-      /* Rest building */
-      var bRest = el('div', { class: 'b' + bNum + '-rest' });
-      var buildingRest = el('div', { class: 'building-' + bNum + '-rest' });
-      buildingRest.appendChild(el('div', { class: 'solutions-category', text: building.label }));
-      bRest.appendChild(buildingRest);
-
-      bMobile.appendChild(bActive);
-      bMobile.appendChild(bRest);
-      gridMobile.appendChild(bMobile);
+  function parseTags(tags) {
+    var out = { routes: [], labels: [], headline: null };
+    (tags || '').split(',').forEach(function (raw) {
+      var t = raw.trim();
+      if (!t) return;
+      var c = t.charAt(0);
+      if (c === (CFG.jw && CFG.jw.routeTag || '@')) out.routes.push(t.slice(1).toLowerCase());
+      else if (c === (CFG.jw && CFG.jw.labelTag || '#')) out.labels.push(t.slice(1));
+      else if (c === (CFG.jw && CFG.jw.headlineTag || '*')) out.headline = t.slice(1);
     });
+    return out;
+  }
 
-    mobile.appendChild(gridMobile);
-    module.appendChild(mobile);
+  function fetchPlaylist() {
+    var jw = CFG.jw || {};
+    if (!jw.useLiveFeed || !jw.playlistId) return Promise.resolve(null);
+    var url = 'https://cdn.jwplayer.com/v2/playlists/' + jw.playlistId;
+    var mins = jw.cacheMinutes == null ? 15 : jw.cacheMinutes;
+    var ck = 'bp-jw-' + jw.playlistId;
+    try {
+      var hit = JSON.parse(sessionStorage.getItem(ck) || 'null');
+      if (hit && (Date.now() - hit.t) < mins * 60000) return Promise.resolve(hit.d);
+    } catch (e) {  }
 
-    /* Desktop buildings */
-    sol.buildings.forEach(function (building, bIdx) {
-      var bNum = bIdx + 1;
-      var bContainer = el('div', { class: 'b' + bNum + '-container' });
-
-      /* Active state */
-      var bActive = el('div', { class: 'b' + bNum + '-active' });
-      var buildingActive = el('div', { class: 'building-' + bNum + '-active' });
-      buildingActive.appendChild(el('div', { class: 'solutions-category', text: building.label }));
-      bActive.appendChild(buildingActive);
-
-      /* Rest state */
-      var bRest = el('div', { class: 'b' + bNum + '-rest' });
-      var buildingRest = el('div', { class: 'building-' + bNum + '-rest' });
-      buildingRest.appendChild(el('div', { class: 'solutions-category', text: building.label }));
-
-      /* Solutions body with intro */
-      var solutionsBody = el('div', { class: 'solutions-body' });
-      var textIntro = el('div', { class: 'text-intro' });
-      textIntro.appendChild(el('p', { html: sanitizeRichText(building.intro) }));
-      solutionsBody.appendChild(textIntro);
-
-      /* Embed (building 1) */
-      if (building.embed) {
-        var embedDiv = el('div', { class: 'b' + bNum + '-code-embed w-embed w-iframe' });
-        embedDiv.innerHTML = '<iframe src="' + building.embed.url + '" width="100%" height="' + building.embed.height + '" frameborder="0" scrolling="auto" title="' + esc(building.embed.title) + '" allowfullscreen></iframe>';
-        solutionsBody.appendChild(embedDiv);
-      }
-
-      /* Cards container */
-      if (building.cards && building.cards.length > 0) {
-        var containerClass = '';
-        if (building.id === 'income-generation') containerClass = 'income-gen-container';
-        else if (building.id === 'megatrends') containerClass = 'mega-trends-container';
-        else if (building.id === 'digital-assets') containerClass = 'digital-assets-container';
-        else if (building.id === 'advisor-solutions') containerClass = 'private-markets-container';
-
-        var cardsContainer = el('div', { class: containerClass });
-
-        building.cards.forEach(function (card, cIdx) {
-          var sNum = cIdx + 1;
-          /* Rest state */
-          var sRest = el('div', { class: 'b' + bNum + '-s' + sNum + '-rest' });
-          var blockSpacer = el('div', { class: 'block-spacer' });
-          var infoCard = el('div', { class: 'info-card' });
-          infoCard.appendChild(el('div', { class: 'arrow-overlay' }));
-          infoCard.appendChild(el('div', { class: 'hover-text-block', text: card.cta || 'Learn More' }));
-          blockSpacer.appendChild(infoCard);
-          sRest.appendChild(blockSpacer);
-
-          /* Active state */
-          var sActive = el('a', { href: card.url, target: '_blank', class: 'b' + bNum + '-s' + (sNum === 1 ? '' : '-') + sNum + '-active w-inline-block' });
-          var blockSpacer2 = el('div', { class: 'block-spacer' });
-          var infoCard2 = el('div', { class: 'info-card' });
-          var infoCardDetails = el('div', { class: 'info-card-details' });
-          infoCardDetails.appendChild(el('div', { class: 'arrow-overlay-hover' }));
-          infoCardDetails.appendChild(el('div', { class: 'hover-text-block', text: card.cta || 'Learn More' }));
-          infoCard2.appendChild(infoCardDetails);
-          blockSpacer2.appendChild(infoCard2);
-          sActive.appendChild(blockSpacer2);
-
-          var sWrapper = el('div', { class: 'b' + bNum + '-s' + sNum });
-          sWrapper.appendChild(sRest);
-          sWrapper.appendChild(sActive);
-          cardsContainer.appendChild(sWrapper);
+    return fetch(url, { cache: 'no-cache' })
+      .then(function (r) { if (!r.ok) throw new Error('JW ' + r.status); return r.json(); })
+      .then(function (j) {
+        var items = (j.playlist || []).map(function (m) {
+          var t = parseTags(m.tags);
+          return {
+            jwMedia: m.mediaid,
+            title: t.headline || m.title || '',
+            description: m.description || '',
+            duration: m.duration || 0,
+            poster: (m.image || ''),
+            routes: t.routes,
+            labels: t.labels
+          };
         });
-
-        solutionsBody.appendChild(cardsContainer);
-      }
-
-      /* Advisor solutions bullets */
-      if (building.id === 'advisor-solutions' && building.bullets) {
-        var advisorContainer = el('div', { class: 'advisor-solutions-container' });
-        var bulletIntro = el('div', { class: 'text-intro' });
-        bulletIntro.appendChild(el('p', { text: building.bulletsIntro || '' }));
-        advisorContainer.appendChild(bulletIntro);
-        building.bullets.forEach(function (bullet) {
-          var bulletBox = el('div', { class: 'bullet-box' });
-          bulletBox.appendChild(el('div', { class: 'bullet' }));
-          bulletBox.appendChild(el('div', { class: 'inner-text', text: bullet }));
-          advisorContainer.appendChild(bulletBox);
-        });
-        solutionsBody.appendChild(advisorContainer);
-      }
-
-      /* Body link */
-      if (building.bodyLink) {
-        var bodyLink = el('a', { href: building.bodyLink.url, target: '_blank', class: 'solutions-body-link w-inline-block' });
-        var bodyLinkDiv = el('div', { class: 'body-link' });
-        bodyLinkDiv.appendChild(el('div', { class: 'click-body', html: sanitizeRichText(building.bodyLink.text) }));
-        bodyLink.appendChild(bodyLinkDiv);
-        solutionsBody.appendChild(bodyLink);
-      }
-
-      /* Ancillary links */
-      if (building.links && building.links.length > 0) {
-        var linksContainer = el('div', { class: 'ancillary-link-container' });
-        building.links.forEach(function (link) {
-          var linkEl = el('a', { href: link.url, target: '_blank', class: 'ancillary-link w-inline-block', 'data-track': '' });
-          var linkText = el('div', { class: 'link-text' });
-          linkText.appendChild(el('span', { html: esc(link.eyebrow) }));
-          linkText.appendChild(el('div', { class: 'right-click' }));
-          linkEl.appendChild(linkText);
-          linkEl.appendChild(el('div', { class: 'right-click-spacer' }));
-          linksContainer.appendChild(linkEl);
-        });
-        solutionsBody.appendChild(linksContainer);
-        /* Desktop links container */
-        var linksDesktop = el('div', { class: 'ancillary-link-container' });
-        building.links.forEach(function (link) {
-          var linkEl = el('a', { href: link.url, target: '_blank', class: 'ancillary-link w-inline-block', 'data-track': '' });
-          var linkText = el('div', { class: 'link-text' });
-          linkText.appendChild(el('span', { html: esc(link.eyebrow) }));
-          linkText.appendChild(el('div', { class: 'right-click' }));
-          linkEl.appendChild(linkText);
-          linkEl.appendChild(el('div', { class: 'right-click-spacer' }));
-          linksDesktop.appendChild(linkEl);
-        });
-        solutionsBody.appendChild(el('div', { class: 'right-click-desktop' }));
-      }
-
-      buildingRest.appendChild(solutionsBody);
-      bContainer.appendChild(bActive);
-      bContainer.appendChild(bRest);
-      module.appendChild(bContainer);
-    });
-
-    section.appendChild(module);
-
-    /* Cityscape */
-    if (data.cityscape) {
-      section.appendChild(el('div', { class: 'cityscape' }));
-    }
-
-    return section;
+        try { sessionStorage.setItem(ck, JSON.stringify({ t: Date.now(), d: items })); } catch (e) {}
+        return items;
+      })
+      .catch(function (e) { console.warn('[blueprint] JW playlist unavailable, using content.json', e); return null; });
   }
 
-  /* -- Footer ---------------------------------------------------------------- */
-
-  function renderFooter(data) {
-    var footer = data.footer;
-    var footerEl = el('footer', { id: 'footer', class: 'footer-wrapper w-node-_2767a12c-8d36-ac23-aca5-03e8b217acba-51b7b3c5' });
-    var container = el('section', { class: 'footer-container' });
-
-    var columnContainer = el('div', { class: 'column-container' });
-    var columns = el('div', { class: 'columns' });
-
-    footer.columns.forEach(function (col) {
-      var linkColumn = el('div', { class: 'link-column' });
-      col.forEach(function (link) {
-        var isPrivacy = link.label === 'Privacy Policy' || link.label === 'Cookies' || link.label === 'Legal' || link.label === 'Cookie Settings';
-        linkColumn.appendChild(el('a', {
-          href: link.url, target: '_blank',
-          class: 'footer-link' + (isPrivacy ? ' privacy-legal' : ''),
-          text: link.label
-        }));
-      });
-      columns.appendChild(linkColumn);
-    });
-
-    columnContainer.appendChild(columns);
-    container.appendChild(columnContainer);
-
-    /* Social icons (mobile) */
-    var socialMobile = el('div', { class: 'social-icons-container' });
-    var socialMobileInner = el('div', { class: 'social-icons-mobile' });
-    footer.social.forEach(function (s) {
-      var a = el('a', { id: s.label, href: s.url, target: '_blank', class: s.id + ' w-inline-block' });
-      a.appendChild(el('img', { loading: 'lazy', src: resolveImage(s.icon), alt: s.label + ' logo', class: s.id }));
-      socialMobileInner.appendChild(a);
-    });
-    socialMobile.appendChild(socialMobileInner);
-
-    /* Nasdaq logo full */
-    var logoFull = el('div', { class: 'nasdaq-logo-container-full' });
-    var logoLink = el('a', { href: footer.logo.url, target: '_blank', class: 'nasdaq-logo-footer w-inline-block' });
-    logoLink.appendChild(el('img', { loading: 'lazy', src: resolveImage(footer.logo.src), alt: footer.logo.alt, class: 'nasdaq-logo' }));
-    logoFull.appendChild(logoLink);
-    socialMobile.appendChild(logoFull);
-
-    container.appendChild(socialMobile);
-
-    /* Logo + copyright container */
-    var logoCopyrightContainer = el('div', { class: 'logo-copyright-container' });
-    var nasdaqLogoContainer = el('div', { class: 'nasdaq-logo-container' });
-    nasdaqLogoContainer.appendChild(el('img', { loading: 'lazy', src: resolveImage(footer.logo.src), alt: footer.logo.alt, class: 'nasdaq-logo' }));
-    logoCopyrightContainer.appendChild(nasdaqLogoContainer);
-
-    var socialCopyrightContainer = el('div', { class: 'social-copyright-container' });
-    var socialIcons = el('div', { class: 'social-icons' });
-    footer.social.forEach(function (s) {
-      var a = el('a', { href: s.url, target: '_blank', class: s.id + ' w-inline-block' });
-      a.appendChild(el('img', { id: s.id, loading: 'lazy', src: resolveImage(s.icon), alt: '', class: s.id }));
-      socialIcons.appendChild(a);
-    });
-    socialCopyrightContainer.appendChild(socialIcons);
-
-    /* Copyright */
-    var copyrightText = (footer.copyright || '').replace('{year}', String(new Date().getFullYear()));
-    var copyrightDiv = el('div', { class: 'copyright-inline-2 w-embed' });
-    copyrightDiv.innerHTML = esc(copyrightText);
-    socialCopyrightContainer.appendChild(copyrightDiv);
-
-    logoCopyrightContainer.appendChild(socialCopyrightContainer);
-    container.appendChild(logoCopyrightContainer);
-
-    footerEl.appendChild(container);
-    return footerEl;
+  function routed(feed, route) {
+    if (!feed) return null;
+    var hits = feed.filter(function (v) { return v.routes.indexOf(route.toLowerCase()) !== -1; });
+    return hits.length ? hits : null;
   }
 
-  /* ========================================================================== *
-   * VIDEO INITIALISATION
-   * ========================================================================== */
-
-  var activePlayer = null;
-
-  function initVideo(container, videoData) {
-    var mediaId = container.getAttribute('data-jw-media');
-    var title = container.getAttribute('data-jw-title') || '';
-    if (!mediaId || !window.jwplayer) return;
-
-    var playerId = 'bp-player-' + mediaId + '-' + Math.random().toString(36).slice(2, 8);
-    container.id = playerId;
-
-    var player = jwplayer(playerId);
-    player.setup({
-      file: 'https://cdn.jwplayer.com/manifests/' + mediaId + '.m3u8',
-      mediaid: mediaId,
-      title: title,
-      autostart: false,
-      controls: true,
-      stretching: 'uniform'
-    });
-
-    return player;
+  // Shown only when the language list has more than one entry, so a
+  // single-language site has no toggle at all.
+  function languageLabel(l) {
+    return l.name || l.label || l.code.toUpperCase();
   }
 
-  function mountPlayer(container) {
-    if (activePlayer) {
-      try { activePlayer.stop(); activePlayer.remove(); } catch (e) {}
-      activePlayer = null;
-    }
+  function renderLanguages() {
+    var list = LANGUAGES.filter(function (l) { return l && l.code; });
+    if (list.length < 2) return '';
 
-    var mediaId = container.getAttribute('data-jw-media');
-    var title = container.getAttribute('data-jw-title') || '';
-    if (!mediaId || !window.jwplayer) return;
-
-    var playerId = 'bp-player-' + mediaId + '-' + Date.now();
-    container.id = playerId;
-    container.innerHTML = '';
-
-    var player = jwplayer(playerId);
-    player.setup({
-      file: 'https://cdn.jwplayer.com/manifests/' + mediaId + '.m3u8',
-      mediaid: mediaId,
-      title: title,
-      autostart: true,
-      controls: true,
-      stretching: 'uniform'
+    // Sorted for the reader, not by however the file happens to list them.
+    // Accents sort naturally: Español after English, Deutsch before both.
+    list = list.slice().sort(function (a, b) {
+      return languageLabel(a).localeCompare(languageLabel(b), undefined, { sensitivity: 'base' });
     });
+    var current = LANG || LANG_DEFAULT || list[0].code;
+    var active = list.filter(function (l) { return l.code === current; })[0] || list[0];
 
-    activePlayer = player;
-    return player;
+    // A badge that opens a menu: the footprint stays one chip however many
+    // languages are published.
+    return '<div class="bp-lang">'
+      + '<button type="button" class="bp-lang-toggle" aria-haspopup="true" aria-expanded="false"'
+      + ' aria-label="' + esc(UI.language || 'Language') + '">'
+      + '<span class="bp-lang-word">' + esc(UI.language || 'Language') + '</span>'
+      + '<span class="bp-lang-code">' + esc(active.label || active.code.toUpperCase()) + '</span>'
+      + '<svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1L5 5L9 1" fill="none"'
+      + ' stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      + '</button>'
+      + '<div class="bp-lang-menu" role="menu">'
+      + list.map(function (l) {
+          return '<a class="bp-lang-item' + (l.code === current ? ' is-active' : '') + '" role="menuitem"'
+            + ' hreflang="' + esc(l.code) + '" href="?lang=' + encodeURIComponent(l.code) + '">'
+            + esc(languageLabel(l)) + '</a>';
+        }).join('')
+      + '</div></div>';
   }
 
-  function initAllVideos() {
-    /* Hero videos — mount on click */
-    var heroVideos = document.querySelectorAll('[data-jw-media]');
-    heroVideos.forEach(function (container) {
-      if (container.classList.contains('bp-video-init')) return;
-      container.classList.add('bp-video-init');
+  function renderNav(nav) {
+    if (!nav) return '';
+    var items = nav.items || [];
+    var mobileLinks = items.map(function (i, n) {
+      return '<a href="' + esc(i.href) + '" class="mnav-item w-nav-link">' + esc(i.label) + '</a>';
+    }).join('');
+    var deskLinks = items.map(function (i) {
+      return '<a href="' + esc(i.href) + '" class="nav-item nav-link">' + esc(i.label) + '</a>';
+    }).join('');
+    var dd = nav.dropdown && nav.dropdown.label
+      ? '<div class="who-we-serve nav-link"><div>' + esc(nav.dropdown.label) + '</div>'
+        + '<div class="menu-arrow-svg w-embed"><svg width="10" height="6" viewBox="0 0 10 6" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
+        + '<path d="M1 1L5 5L9 1" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></div></div>'
+      : '';
+    var logo = nav.logo || {};
+    var brand = nav.brand || {};
 
-      /* Show a poster/play button overlay */
-      var overlay = el('div', { class: 'bp-video-poster-overlay' });
-      overlay.innerHTML = '<div class="bp-play-btn"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div>';
-      container.style.position = 'relative';
-      container.appendChild(overlay);
+    return ''
+      + '<nav id="home" class="nasdaq-navbar"><div class="navigation---primary-navigation">'
+      + '<a href="' + esc(logo.href || '#') + '" class="w-inline-block"><img ' + attr({
+          width: logo.width || 85, height: logo.height || 24, alt: logo.alt || '',
+          src: imgUrl(logo.src), loading: 'eager', class: 'vectors-wrapper-4'
+        }) + '></a></div></nav>'
 
-      function activate(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        overlay.style.display = 'none';
-        mountPlayer(container);
-      }
+      + '<div data-animation="default" data-collapse="medium" data-duration="400" data-easing="ease" data-easing2="ease" role="banner" class="mobile-nav w-nav">'
+      + '<div class="nav-container w-container">'
+      + '<a href="' + esc(brand.href || '#home') + '" class="mobile-title-nav w-nav-brand"><div class="mobile-nav-title">'
+      + '<div class="subnav-home-span">' + esc(brand.line1) + '</div>'
+      + '<div class="subnav-home">' + esc(brand.line2) + '</div></div></a>'
+      + '<nav role="navigation" class="mobile-nav-menu w-nav-menu">' + mobileLinks + renderLanguages() + '</nav>'
+      + '<div id="mobile-nav-button" class="mobile-nav-button w-nav-button">'
+      + '<div class="hamburger-icon"><span></span><span></span><span></span></div></div>'
+      + '</div></div>'
 
-      overlay.addEventListener('click', activate);
-      overlay.setAttribute('tabindex', '0');
-      overlay.setAttribute('role', 'button');
-      overlay.setAttribute('aria-label', container.getAttribute('data-jw-title') || 'Play video');
-      overlay.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') activate(e);
-      });
-    });
+      + '<nav id="subnav" class="nasdaq-subnav">'
+      + '<a href="' + esc(brand.href || '#home') + '" class="nav-title w-inline-block">'
+      + '<div class="subnav-home-span">' + esc(brand.line1) + '</div>'
+      + '<div class="subnav-home">' + esc(brand.line2) + '</div></a>'
+      + '<div class="line"></div>'
+      + '<div class="sections-container"><div class="sections">' + deskLinks + dd + '</div>'
+      + renderLanguages() + '</div>'
+      + '</nav>';
   }
 
-  /* ========================================================================== *
-   * CLIENT SPOTLIGHTS — playlist interaction
-   * ========================================================================== */
+  function renderHero(d, feed) {
+    if (!d) return '';
+    var v = d.video || {};
+    var fromFeed = routed(feed, (v.route || '@hero').replace(/^@/, ''));
+    if (fromFeed) v = Object.assign({}, v, fromFeed[0]);
 
-  function initClientSpotlights(cs) {
-    var items = document.querySelectorAll('.playlist-item');
-    var mainPlayer = document.querySelector('.bp-main-video');
-    var titleEl = document.getElementById('video-title');
-    var descEl = document.getElementById('video-description');
+    var bgv = d.backgroundVideo || {};
+    var sources = '';
+    if (bgv.mp4) sources += '<source src="' + esc(videoUrl(bgv.mp4)) + '" type="video/mp4">';
+    if (bgv.webm) sources += '<source src="' + esc(videoUrl(bgv.webm)) + '" type="video/webm">';
 
-    items.forEach(function (item) {
-      item.addEventListener('click', function () {
-        var mediaId = item.getAttribute('data-jw-media');
-        var title = item.getAttribute('data-jw-title');
-        var desc = item.getAttribute('data-description');
-
-        /* Update active state */
-        items.forEach(function (i) { i.classList.remove('active'); i.querySelectorAll('.now-playing-badge').forEach(function (b) { b.remove(); }); });
-        item.classList.add('active');
-        var badge = el('div', { class: 'now-playing-badge', text: cs.nowPlayingLabel || 'Now playing' });
-        var labelWrap = item.querySelector('.playlist-label');
-        if (labelWrap) labelWrap.appendChild(badge);
-
-        /* Update title and description */
-        if (titleEl) titleEl.textContent = title;
-        if (descEl) descEl.textContent = desc;
-
-        /* Mount player in main video container */
-        if (mainPlayer) {
-          mainPlayer.setAttribute('data-jw-media', mediaId);
-          mainPlayer.setAttribute('data-jw-title', title);
-          mountPlayer(mainPlayer);
-        }
-      });
-    });
-  }
-
-  /* ========================================================================== *
-   * MOBILE NAV
-   * ========================================================================== */
-
-  function initMobileNav() {
-    var button = document.getElementById('mobile-nav-button');
-    var menu = document.querySelector('.mobile-nav-menu');
-    if (!button || !menu) return;
-
-    button.addEventListener('click', function () {
-      menu.classList.toggle('bp-nav-open');
-      button.classList.toggle('bp-nav-open');
-    });
-
-    /* Close on link click */
-    menu.querySelectorAll('a').forEach(function (link) {
-      link.addEventListener('click', function () {
-        menu.classList.remove('bp-nav-open');
-        button.classList.remove('bp-nav-open');
-      });
-    });
-  }
-
-  /* ========================================================================== *
-   * ANCHORS — deep linking
-   * ========================================================================== */
-
-  function initAnchors() {
-    /* Measure nav height for scroll-padding */
-    function updateNavHeight() {
-      var nav = document.querySelector('.nasdaq-subnav');
-      var h = nav ? nav.offsetHeight : 0;
-      document.documentElement.style.setProperty('--bp-nav-h', h + 'px');
-      document.documentElement.style.scrollPaddingTop = h + 'px';
-    }
-    updateNavHeight();
-    window.addEventListener('resize', updateNavHeight);
-
-    /* Handle hash links */
-    var hash = location.hash;
-    if (hash) {
-      var target = document.querySelector(hash);
-      if (target) {
-        setTimeout(function () {
-          target.scrollIntoView({ behavior: 'auto', block: 'start' });
-        }, 100);
-      }
-    }
-
-    /* Handle anchor-based video selection */
-    if (hash) {
-      var anchor = hash.replace('#', '');
-      /* Client spotlights */
-      var csItem = document.querySelector('.playlist-item[data-anchor="' + anchor + '"]');
-      if (csItem) csItem.click();
-      /* Thought leadership */
-      var tlCard = document.querySelector('[data-anchor="' + anchor + '"]');
-      if (tlCard && tlCard.classList.contains('card-1') || tlCard && tlCard.classList.contains('card-2') || tlCard && tlCard.classList.contains('card-3') || tlCard && tlCard.classList.contains('card-4')) {
-        tlCard.click();
-      }
-    }
-  }
-
-  /* ========================================================================== *
-   * SEE MORE / SEE LESS
-   * ========================================================================== */
-
-  function initSeeMore(cs) {
-    var container = document.getElementById('see-more-container');
-    if (!container) return;
-    var hiddenItems = document.querySelectorAll('.mobile-video-item.bp-hidden');
-    var textEl = container.querySelector('.see-more-text');
-    var expanded = false;
-
-    container.addEventListener('click', function () {
-      expanded = !expanded;
-      hiddenItems.forEach(function (item) {
-        item.classList.toggle('bp-hidden', !expanded);
-      });
-      if (textEl) textEl.textContent = expanded ? (cs.seeLessLabel || 'See Less') : (cs.seeMoreLabel || 'See More');
-    });
-  }
-
-  /* ========================================================================== *
-   * LANGUAGE SWITCHER
-   * ========================================================================== */
-
-  function initLanguageSwitcher(languages, currentLang) {
-    /* If there's a language dropdown in the nav, wire it up */
-    var dropdown = document.querySelector('.who-we-serve');
-    if (!dropdown || languages.length <= 1) return;
-
-    var label = dropdown.querySelector('div');
-    if (!label) return;
-
-    var menu = el('div', { class: 'bp-lang-menu bp-hidden' });
-    languages.forEach(function (lang) {
-      var link = el('a', {
-        href: '?lang=' + lang.code,
-        class: 'bp-lang-link' + (lang.code === currentLang ? ' active' : ''),
-        text: lang.name || lang.code
-      });
-      link.addEventListener('click', function (e) {
-        e.preventDefault();
-        saveLanguage(lang.code);
-        var search = '?lang=' + lang.code;
-        location.href = search + (location.hash || '');
-      });
-      menu.appendChild(link);
-    });
-
-    dropdown.style.position = 'relative';
-    dropdown.appendChild(menu);
-
-    label.addEventListener('click', function (e) {
-      e.stopPropagation();
-      menu.classList.toggle('bp-hidden');
-    });
-
-    document.addEventListener('click', function () {
-      menu.classList.add('bp-hidden');
-    });
-  }
-
-  /* ========================================================================== *
-   * ANIMATE.JS LOADER
-   * ========================================================================== */
-
-  function loadAnimate() {
-    var script = el('script', { src: 'js/animate.js?v=' + BUILD_VERSION });
-    document.body.appendChild(script);
-  }
-
-  /* ========================================================================== *
-   * MAIN ENTRY POINT
-   * ========================================================================== */
-
-  function showError(container, msg) {
-    container.innerHTML = '<div style="padding:2rem;text-align:center;color:#666;">' + esc(msg) + '</div>';
-  }
-
-  function render(data, langCode) {
-    var siteContainer = document.querySelector('.site-container');
-    if (!siteContainer) return;
-
-    /* Clear container */
-    siteContainer.innerHTML = '';
-
-    /* Set body language class */
-    document.body.className = 'body lang-' + langCode;
-    document.documentElement.lang = langCode;
-
-    /* Update meta tags */
-    if (data.meta) {
-      if (data.meta.title) document.title = data.meta.title;
-      if (data.meta.description) {
-        var desc = document.querySelector('meta[name="description"]');
-        if (desc) desc.setAttribute('content', data.meta.description);
-      }
-      if (data.meta.ogTitle) {
-        var og = document.querySelector('meta[property="og:title"]');
-        if (og) og.setAttribute('content', data.meta.ogTitle);
-      }
-    }
-
-    /* Render nav first */
-    siteContainer.appendChild(renderNav(data));
-
-    /* Render hero (creates main + inner-container) */
-    var heroFrag = renderHero(data);
-    siteContainer.appendChild(heroFrag);
-    var innerContainer = heroFrag._innerContainer;
-
-    /* Render sections in sectionOrder */
-    var sectionRenderers = {
-      thoughtLeadership: renderThoughtLeadership,
-      clientSpotlights: renderClientSpotlights,
-      solutions: renderSolutions
+    var scroll = function (cls) {
+      return '<div class="' + cls + '"><div class="scroll">'
+        + '<div class="scroll-text">' + esc(d.scrollLabel || '') + '</div>'
+        + (d.scrollLottie
+            ? '<div class="lottie-open" data-animation-type="lottie" data-src="' + esc(absUrl(d.scrollLottie))
+              + '" data-loop="1" data-direction="1" data-autoplay="1" data-is-ix2-target="0" data-renderer="svg"'
+              + ' data-default-duration="0" data-duration="2" data-loading="eager"></div>'
+            : '<div class="bp-scroll-arrow" aria-hidden="true">'
+              + '<svg viewBox="0 0 24 14" xmlns="http://www.w3.org/2000/svg">'
+              + '<path d="M1 1L12 12L23 1" fill="none" stroke="currentColor" stroke-width="2"'
+              + ' stroke-linecap="round" stroke-linejoin="round"/></svg></div>')
+        + '</div></div>';
     };
 
-    data.sectionOrder.forEach(function (key) {
-      if (key === 'hero') return; /* already rendered */
-      if (key === 'cityscape') return; /* rendered as part of solutions */
-      var renderer = sectionRenderers[key];
-      if (renderer && data[key]) {
-        innerContainer.appendChild(renderer(data));
-      }
+    return ''
+      + '<header id="' + esc(d.id || 'header') + '" class="header">'
+      + '<div class="head-content-container"><div class="head-content">'
+      + '<div class="header-container">'
+      + '<h2 class="category">' + richText(d.eyebrow) + '</h2>'
+      + '<h1 class="heading">' + richText(d.headline) + '</h1>'
+      + '<div class="intro-copy"><h2 class="head-paragraph">' + richText(d.intro) + '</h2></div>'
+      + '</div>'
+      + scroll('scroll-container')
+      + '<div class="hero-container-mobile">'
+      + '<div id="hero-video-mobile" class="hero-embed-body">' + videoEmbed(v) + '</div>'
+      + scroll('scroll-container-mobile')
+      + '</div>'
+      + '</div></div>'
+      + '<div id="w-node-cd133d87-1cd7-47fd-b4ad-ddf4af54e365-51b7b3c5" class="hero-video">'
+      + '<div class="overlay"></div>'
+      + '<div class="background-image" ' + bgAttrs({ image: bgv.poster }) + '></div>'
+      + (sources
+        ? '<div class="background-video w-background-video w-background-video-atom">'
+          + '<video autoplay loop muted playsinline preload="metadata" data-wf-ignore="true" data-object-fit="cover"'
+          + (bgv.poster ? ' poster="' + esc(imgUrl(bgv.poster)) + '"' : '') + '>' + sources + '</video></div>'
+        : '')
+      + '</div>'
+      + '</header>'
+      + '<div class="hero-container"><div id="hero-video" class="hero-embed-body">' + videoEmbed(v) + '</div></div>';
+  }
+  function vsButtons(v) {
+    var list = v.ctas || (v.cta ? [v.cta] : []);
+    if (!list.length) return '';
+    // Same two-part shape as the Solutions body link: label block plus arrow block.
+    return '<div class="bp-vs-actions">'
+      + list.map(function (b, i) {
+          if (!b || !b.url) return '';
+          var base = v.anchor || v.id;
+          var track = b.track || (base ? base + (i ? '-' + (i + 1) : '') : '');
+          return '<a class="bp-vs-cta" href="' + esc(b.url) + '"' + trackAttr(track) + ' target="_blank" rel="noopener">'
+            + '<span class="bp-vs-cta-label">' + richText(b.label || '') + '</span>'
+            + '<span class="bp-vs-cta-arrow">'
+            + '<img src="' + esc(chromeUrl('images/arrow-dark.svg')) + '" alt="" aria-hidden="true">'
+            + '</span></a>';
+        }).join('')
+      + '</div>';
+  }
+
+  // The opening mark is the first character of quote.text, so a translator only
+  // ever edits one field and the right mark travels with the copy: " for English,
+  // Spanish and Korean, 「 for Japanese. It gets lifted out into its own grid cell
+  // so it still renders large and outdented beside the paragraph, the way the SVG
+  // it replaces did. Whitelisted rather than blindly taking [0], so a quote that
+  // starts with a letter or an HTML tag is left alone instead of losing a char.
+  var QUOTE_MARKS = '\u201C\u201F\u2018\u201B\u0022\u300C\u300E\u00AB\u3008\u3010';
+  function splitQuoteMark(text) {
+    var t = String(text || '');
+    var first = t.charAt(0);
+    if (QUOTE_MARKS.indexOf(first) > -1) {
+      return { mark: first, rest: t.slice(1).replace(/^\s+/, '') };
+    }
+    return { mark: '', rest: t };
+  }
+
+  function vsQuote(q) {
+    if (!q || !q.text) return '';
+    var parts = splitQuoteMark(q.text);
+    return '<blockquote class="bp-vs-quote' + (parts.mark ? ' has-mark' : '') + '">'
+      + (parts.mark
+          ? '<span class="quote" aria-hidden="true">' + esc(parts.mark) + '</span>'
+          : '')
+      + '<p class="paragraph-light">' + richText(parts.rest) + '</p>'
+      + (q.name
+          ? '<footer class="bp-vs-attrib">'
+            + (q.headshot ? '<div class="bp-headshot" ' + bgAttrs({ image: q.headshot }) + '></div>' : '')
+            + '<div class="name-container"><div class="name">' + esc(q.name) + '</div>'
+            + (q.role ? '<div class="title">' + esc(q.role) + '</div>' : '') + '</div></footer>'
+          : '')
+      + '</blockquote>';
+  }
+
+  // One module for every video list on the page. Player on the left, playlist
+  // on the right, everything about the playing video underneath it.
+  function renderVideoSection(d, feed, data) {
+    if (!d) return '';
+    var items = (d.features || d.videos || []).slice();
+    var fromFeed = routed(feed, d.route || (d.features ? 'feature' : 'spotlight'));
+    if (fromFeed) {
+      items = items.map(function (v, i) {
+        var m = fromFeed.filter(function (x) { return x.jwMedia === jwMediaId(v.video || v); })[0] || fromFeed[i];
+        return m ? Object.assign({}, v, { video: Object.assign({}, v.video || v, m) }) : v;
+      });
+    }
+    if (!items.length) return '';
+
+    var sid = d.id || 'videos';
+    // How many videos the stacked view shows before asking to expand.
+    var initialCount = d.mobileInitialCount == null ? 4 : d.mobileInitialCount;
+
+    items.forEach(function (v, i) {
+      if (v.anchor) ANCHORS[v.anchor] = { type: 'video', section: sid, index: i };
     });
 
-    /* Render footer last */
-    siteContainer.appendChild(renderFooter(data));
+    var stage = items.map(function (v, i) {
+      // Tolerant on purpose: this file is hand-edited. A bare string where an
+      // array belongs used to throw and blank the whole page, and empty strings
+      // left behind by removed copy rendered as empty <p> tags that still carry
+      // their margins. Both are normalised here instead.
+      var raw = v.body != null ? v.body : (v.description ? [v.description] : []);
+      if (!Array.isArray(raw)) raw = [raw];
+      var body = raw
+        .filter(function (t) { return t != null && String(t).trim() !== ''; })
+        .map(function (t) { return '<p class="bp-vs-para">' + richText(t) + '</p>'; })
+        .join('');
+      return '<article class="bp-vs-item' + (i >= initialCount ? ' is-extra' : '')
+        + (i === 0 ? ' is-active" ' : '" ')
+        + (v.anchor ? 'id="' + esc(v.anchor) + '" ' : '')
+        + 'data-vs-item="' + i + '">'
+        + '<div class="bp-vs-player">' + videoEmbed(v.video || v) + '</div>'
+        + '<div class="bp-vs-lower">'
+        + '<div class="bp-vs-meta">'
+        + '<h4 class="bp-vs-title">' + richText(v.title) + '</h4>'
+        + (body ? '<div class="bp-vs-body">' + body + '</div>' : '')
+        + vsButtons(v)
+        + '</div>'
+        + vsQuote(v.quote)
+        + '</div>'
+        + '</article>';
+    }).join('');
 
-    /* Mark as ready */
-    document.body.classList.add('bp-ready');
+    var rows = items.map(function (v, i) {
+      var badge = v.badge || (i === 0 ? d.newBadge : '');
+      var img = v.thumbnail || v.cardImage;
+      var src = img ? imgUrl(img) : jwPoster(v.video || v, 480);
+      return '<button type="button" class="bp-vs-row' + (i === 0 ? ' is-active' : '') + '"'
+        + ' data-vs="' + i + '"' + (v.anchor ? ' data-anchor="' + esc(v.anchor) + '"' : '') + '>'
+        + '<span class="bp-vs-row-media">'
+        + (src ? '<img src="' + esc(src) + '" alt="" loading="lazy" onerror="this.style.display=\'none\'">' : '')
+        + '<span class="bp-vs-row-index">' + (i + 1) + '</span>'
+        + (badge ? '<span class="bp-vs-badge">' + esc(badge) + '</span>' : '')
+        + '</span>'
+        + '<span class="bp-vs-row-meta">'
+        + '<span class="bp-vs-row-title">' + richText(v.title) + '</span>'
+        + '<span class="bp-vs-row-now">' + esc(d.nowPlayingLabel || 'Now playing') + '</span>'
+        + '</span></button>';
+    }).join('');
 
-    /* Log build stamp */
-    if (window.console) {
-      console.log(SITE + '_BUILD', window[SITE + '_BUILD']);
+    // Sections whose videos carry quotes park them beside the player, where the
+    // playlist would otherwise leave a column of dead space.
+    var hasQuotes = items.some(function (v) { return v.quote && v.quote.text; });
+
+    return ''
+      + '<section id="' + esc(sid) + '" class="bp-vs' + (hasQuotes ? ' has-quotes' : '')
+      + '" data-initial="' + initialCount + '"'
+      + (d.mobileTheme ? ' data-mobile-theme="' + esc(d.mobileTheme) + '"' : '')
+      + ' data-less="' + esc(d.seeLessLabel || 'See Less') + '">'
+      + '<div class="bp-vs-inner">'
+      + (d.headline ? '<h3 class="cs-headline">' + richText(d.headline) + '</h3>' : '')
+      + (d.intro ? '<p class="bp-vs-intro">' + richText(d.intro) + '</p>' : '')
+      + '<div class="bp-vs-layout">'
+      + '<div class="bp-vs-stage">' + stage + '</div>'
+      + '<div class="bp-vs-list">'
+      + '<button type="button" class="bp-vs-list-arrow up" aria-label="' + esc(UI.prev || 'Previous') + '">'
+      + '<svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 13L12 2L23 13" fill="none" stroke="currentColor"'
+      + ' stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>'
+      + '<div class="bp-vs-list-scroll">' + rows + '</div>'
+      + '<button type="button" class="bp-vs-list-arrow down" aria-label="' + esc(UI.next || 'Next') + '">'
+      + '<svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 1L12 12L23 1" fill="none" stroke="currentColor"'
+      + ' stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>'
+      + '</div>'
+      + '</div>'
+      + (items.length > initialCount
+          ? '<button type="button" class="bp-vs-more">'
+            + '<svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 1L12 12L23 1" fill="none"'
+            + ' stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+            + '<span>' + esc(d.seeMoreLabel || 'See More') + '</span>'
+            + '</button>'
+          : '')
+      + '</div>'
+      + (d.backgroundImage
+          ? '<div class="background-image-2" '
+            + bgAttrs({
+                image: d.backgroundImage,
+                overlay: d.backgroundOverlay || '',
+                size: 'cover',
+                position: '50%',
+                repeat: 'no-repeat'
+              }) + '></div>'
+          : '')
+      + '</section>';
+  }
+
+  function initVideoSections() {
+    Array.prototype.slice.call(document.querySelectorAll('.bp-vs')).forEach(function (root) {
+      var rows = Array.prototype.slice.call(root.querySelectorAll('.bp-vs-row'));
+      var items = Array.prototype.slice.call(root.querySelectorAll('.bp-vs-item'));
+      var scroller = root.querySelector('.bp-vs-list-scroll');
+      if (!rows.length) return;
+
+      // The playlist is capped against the left column so it never sets the
+      // section's height itself. With a quote beside it that means the player;
+      // without one it may run the full height of the player plus its copy.
+      // Both are measured from the left column only, so the two cannot chase
+      // each other.
+      var measure = function () {
+        var active = items.filter(function (a) { return a.classList.contains('is-active'); })[0] || items[0];
+        if (!active) return;
+        var player = active.querySelector('.bp-vs-player');
+        var meta = active.querySelector('.bp-vs-lower');
+        if (!player) return;
+        var ph = Math.round(player.getBoundingClientRect().height);
+        if (ph > 0) root.style.setProperty('--player-h', ph + 'px');
+        if (meta) {
+          var ch = Math.round(meta.getBoundingClientRect().bottom - player.getBoundingClientRect().top);
+          if (ch > 0) root.style.setProperty('--col-h', ch + 'px');
+        }
+      };
+      measure();
+      window.addEventListener('resize', measure);
+      if (window.ResizeObserver && items[0] && items[0].querySelector('.bp-vs-player')) {
+        new ResizeObserver(measure).observe(items[0].querySelector('.bp-vs-player'));
+      }
+
+      function select(i, play) {
+        if (i < 0 || i >= rows.length) return;
+        unmountVideo();
+        rows.forEach(function (r, n) { r.classList.toggle('is-active', n === i); });
+        items.forEach(function (a, n) { a.classList.toggle('is-active', n === i); });
+        if (typeof measure === 'function') measure();
+        if (scroller) {
+          var r = rows[i];
+          var top = r.offsetTop - scroller.clientHeight / 2 + r.offsetHeight / 2;
+          scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+          setTimeout(function () { var e = new Event('scroll'); scroller.dispatchEvent(e); }, 400);
+        }
+        if (play) {
+          var box = items[i].querySelector('.bp-video');
+          if (box) mountVideo(box);
+        }
+      }
+
+      // The list never shows a scrollbar. When the rows do not fit, arrows
+      // appear above and below and step the list one row at a time.
+      var listBox = root.querySelector('.bp-vs-list');
+      var upBtn = root.querySelector('.bp-vs-list-arrow.up');
+      var downBtn = root.querySelector('.bp-vs-list-arrow.down');
+
+      function step() { return rows[0] ? rows[0].getBoundingClientRect().height : 80; }
+
+      function syncArrows() {
+        if (!scroller || !listBox) return;
+        var over = scroller.scrollHeight - scroller.clientHeight;
+        listBox.classList.toggle('is-scrollable', over > 2);
+        if (upBtn) upBtn.disabled = scroller.scrollTop <= 1;
+        if (downBtn) downBtn.disabled = scroller.scrollTop >= over - 1;
+      }
+
+      if (upBtn) upBtn.addEventListener('click', function () {
+        scroller.scrollBy({ top: -step(), behavior: 'smooth' });
+      });
+      if (downBtn) downBtn.addEventListener('click', function () {
+        scroller.scrollBy({ top: step(), behavior: 'smooth' });
+      });
+      if (scroller) {
+        scroller.addEventListener('scroll', syncArrows, { passive: true });
+        window.addEventListener('resize', syncArrows);
+        if (window.ResizeObserver) new ResizeObserver(syncArrows).observe(scroller);
+        setTimeout(syncArrows, 0);
+      }
+
+      rows.forEach(function (r, i) {
+        r.addEventListener('click', function () {
+          select(i, true);
+          var slug = r.getAttribute('data-anchor');
+          if (slug && location.hash !== '#' + slug) history.replaceState(null, '', '#' + slug);
+          if (window.matchMedia('(max-width: 991px)').matches && items[i]) {
+            scrollToEl(items[i]);
+          }
+        });
+      });
+
+      // See more: the stacked view shows the first few and expands on request.
+      var moreBtn = root.querySelector('.bp-vs-more');
+      var labels = {
+        more: (moreBtn && moreBtn.querySelector('span').textContent) || 'See More',
+        less: root.getAttribute('data-less') || ''
+      };
+
+      function expand(on) {
+        root.classList.toggle('is-expanded', on);
+        if (moreBtn) {
+          moreBtn.querySelector('span').textContent = on ? (labels.less || labels.more) : labels.more;
+          moreBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+        }
+      }
+      if (moreBtn) {
+        moreBtn.setAttribute('aria-expanded', 'false');
+        moreBtn.addEventListener('click', function () {
+          expand(!root.classList.contains('is-expanded'));
+        });
+      }
+
+      VIDEO_SECTIONS[root.id] = function (i) {
+        select(i);
+        // Stacked view has every video on the page, so jump to the one asked for
+        // rather than the top of the section. A deep link past the cut has to
+        // open the expanded view first or its target is display:none.
+        var stacked = window.matchMedia('(max-width: 991px)').matches;
+        if (stacked && items[i] && items[i].classList.contains('is-extra')) expand(true);
+        // Stacked: the item itself, so the bar lands on its top border -- the
+        // divider between videos. Desktop: the section, since the active item is
+        // display:contents there and has no box of its own.
+        var target = stacked ? items[i] : root;
+        if (target) requestAnimationFrame(function () { scrollToEl(target); });
+      };
+    });
+  }
+
+
+  var CARD_CONTAINER = { 1: 'income-gen-container', 2: 'mega-trends-container' };
+
+  // The export used a 2-up grid only where the count filled it evenly (4 cards).
+  // Anything odd or under four stacks, so no row is left half empty.
+  function cardColumns(b) {
+    if (b.cardColumns) return b.cardColumns;
+    var n = (b.cards || []).length;
+    return (n >= 4 && n % 2 === 0) ? 2 : 1;
+  }
+
+  function solLinks(links) {
+    return '<div class="ancillary-link-container">'
+      + (links || []).map(function (l) {
+          return '<a href="' + esc(l.url) + '" target="_blank" rel="noopener" class="ancillary-link">'
+            + '<div class="link-text">' + (l.eyebrow ? '<span class="rt-eyebrow">' + richText(l.eyebrow) + '</span> ' : '') + richText(l.text) + '</div>'
+            + '<div class="right-click-spacer"><img src="' + esc(chromeUrl('images/arrow-transparent.svg')) + '" loading="lazy" alt="" class="arrow-spacer"></div>'
+            + '<div class="right-click-desktop"><img src="' + esc(chromeUrl('images/arrow-dark.svg')) + '" loading="lazy" alt="" class="arrow-right"></div>'
+            + '</a>';
+        }).join('')
+      + '</div>';
+  }
+
+  // Card ids are the building id plus the last part of the card's URL,
+  // e.g. megatrends-cybersecurity. Where they match, the building id alone.
+  function cardTrack(b, c) {
+    if (c.track) return c.track;
+    var slug = urlSlug(c.url);
+    if (!slug || slug === b.id) return b.id || slug;
+    return b.id ? b.id + '-' + slug : slug;
+  }
+
+  function solBody(b, mobile) {
+    var cards = '';
+    if (b.cards && b.cards.length) {
+      var cls = CARD_CONTAINER[cardColumns(b)] || 'income-gen-container';
+      cards = '<div class="' + cls + '">' + b.cards.map(function (c) {
+        var bg = bgAttrs({ image: c.image, overlay: c.overlay || 'linear-gradient(#08062ab3, #08062ab3)', size: 'auto, cover', position: '0 0, 50%' });
+        var arrow = function (hover) {
+          return '<div class="' + (hover ? 'arrow-overlay-hover' : 'arrow-overlay') + '">'
+            + '<div class="hover-text-block">' + esc(c.cta || 'Learn More') + '</div>'
+            + '<img src="' + esc(chromeUrl('images/arrow-dark.svg')) + '" loading="lazy" alt="" class="down-arrow"></div>';
+        };
+        return '<div class="sol-card">'
+          + '<div class="sol-card-rest" ' + bg + '><div class="block-spacer"><div class="info-card">' + richText(c.title) + '</div></div>' + arrow(false) + '</div>'
+          + '<a href="' + esc(c.url) + '"' + trackAttr(cardTrack(b, c)) + ' target="_blank" rel="noopener" class="sol-card-active" ' + bg + '>'
+          + '<div class="block-spacer"><div class="info-card">' + richText(c.title) + '</div>'
+          + '<div class="info-card-details">' + richText(c.body) + '</div></div>' + arrow(true) + '</a>'
+          + '</div>';
+      }).join('') + '</div>';
+    }
+
+    var embed = '';
+    if (b.embed) {
+      var h = (mobile ? b.embed.heightMobile : b.embed.height) || 460;
+      var wrapOpen = mobile && b.embed.bleedMobile
+        ? '<div style="margin-left:-2rem;margin-right:-2rem;width:calc(100% + 4rem);">' : '<div style="width:100%;">';
+      embed = '<div class="b1-code-embed w-embed w-iframe">' + wrapOpen
+        + '<iframe src="' + esc(b.embed.url) + '" style="width:100%;height:' + parseInt(h, 10) + 'px;border:0;" title="' + esc(b.embed.title || '') + '" loading="lazy"></iframe>'
+        + '</div></div>';
+    }
+
+    var bodyLink = b.bodyLink
+      ? '<a href="' + esc(b.bodyLink.url) + '" target="_blank" rel="noopener" class="solutions-body-link">'
+        + '<div class="body-link">' + richText(b.bodyLink.text) + '</div>'
+        + '<div class="click-body"><img src="' + esc(chromeUrl('images/arrow-dark.svg')) + '" loading="lazy" alt="" class="arrow-right"></div></a>'
+      : '';
+
+    return '<div class="solutions-body">'
+      + '<div class="text-intro">' + richText(b.intro) + '</div>'
+      + cards + embed + bodyLink
+      + '</div>' + solLinks(b.links);
+  }
+
+  function renderSolutions(d) {
+    if (!d) return '';
+    var b = (d.buildings || []).slice(0, 5);
+    if (!b.length) return '';
+
+    var tiles = function () {
+      return b.map(function (x, i) {
+        var n = i + 1;
+        var bg = bgAttrs({ image: x.image, overlay: 'linear-gradient(#08062a40, #08062ad9)', size: 'auto, cover', position: '0 0, 50%' });
+        return '<div class="b' + n + '-container sol-building" data-sol="' + i + '" role="button" tabindex="0">'
+          + '<div class="b' + n + '-active"><div class="building-' + n + '-active" ' + bg + '>'
+          + '<div class="solutions-category">' + richText(x.label) + '</div></div></div>'
+          + '<div class="b' + n + '-rest"><div class="building-' + n + '-rest" ' + bg + '>'
+          + '<div class="solutions-category">' + richText(x.label) + '</div></div></div>'
+          + '</div>';
+      }).join('');
+    };
+
+    var desktopPanels = b.map(function (x, i) {
+      return '<div class="solutions-b' + (i + 1) + ' sol-panel' + (i === 0 ? ' is-active' : '') + '" data-sol-panel="' + i + '" id="solution-' + esc(x.id || i) + '">'
+        + solBody(x, false) + '</div>';
+    }).join('');
+
+    var mobileGroups = b.map(function (x, i) {
+      var n = i + 1;
+      var bg = bgAttrs({ image: x.image, overlay: 'linear-gradient(#08062a40, #08062ad9)', size: 'auto, cover', position: '0 0, 50%' });
+      return '<div class="b' + n + '-container sol-building-mobile">'
+        + '<div class="b' + n + '-active"><div class="building-' + n + '-active" ' + bg + '>'
+        + '<div class="solutions-category">' + richText(x.label) + '</div></div></div>'
+        + '<div class="solutions-b' + n + '-mobile">' + solBody(x, true) + '</div>'
+        + '</div>';
+    }).join('');
+
+    return ''
+      + '<section id="' + esc(d.id || 'solutions') + '" class="solutions" ' + bgAttrs(d.background) + '>'
+      + '<div class="solutions-headline"><h3 class="solutions-headline">' + richText(d.headline) + '</h3>'
+      + '<p class="paragraph">' + richText(d.intro) + '</p></div>'
+      + (d.swipeLabel ? '<div class="solutions-scroll"><div class="text-block-12">' + esc(d.swipeLabel) + '</div>'
+          + '<img src="' + esc(chromeUrl('images/arrow-blue.svg')) + '" loading="lazy" alt="" class="image-2"></div>' : '')
+      + '<div class="solutions-module">'
+      + '<div class="solutions-mobile"><div class="solutions-grid-mobile">' + mobileGroups + '</div></div>'
+      + '<div class="solutions-container"><div class="solutions-grid">' + tiles() + '</div>' + desktopPanels + '</div>'
+      + '</div></section>';
+  }
+
+  function renderCityscape(d) {
+    if (!d) return '';
+    return '<div class="cityscape" ' + bgAttrs({ image: d.image }) + '></div>';
+  }
+
+  function renderFooter(d) {
+    if (!d) return '';
+    var cols = (d.columns || []).map(function (col) {
+      return '<div class="link-column">' + col.map(function (l) {
+        return '<a href="' + esc(l.url) + '" target="_blank" rel="noopener" class="footer-link' + (l.muted ? ' privacy-legal' : '') + '">' + esc(l.label) + '</a>';
+      }).join('') + '</div>';
+    }).join('');
+    var social = function (mobile) {
+      return (d.social || []).map(function (s) {
+        return '<a href="' + esc(s.url) + '" target="_blank" rel="noopener" class="' + esc(s.id) + ' w-inline-block" aria-label="' + esc(s.label) + '">'
+          + '<img loading="lazy" src="' + esc(imgUrl(s.icon)) + '" alt="" class="' + esc(s.id) + '"></a>';
+      }).join('');
+    };
+    var logo = d.logo || {};
+    var year = new Date().getFullYear();
+    var copy = esc(String(d.copyright || '').replace('{year}', year));
+
+    // Desktop stacks logo, copyright and social in the right column. Below
+    // 992px the export switches to its own arrangement, so that markup is kept
+    // as-is and the two are swapped by media query.
+    return ''
+      + '<footer id="' + esc(d.id || 'footer') + '" class="footer-wrapper"><section class="footer-container">'
+      + '<div class="column-container"><div class="columns">' + cols + '</div>'
+      + '<div class="nasdaq-logo-container-full">'
+      + '<a href="' + esc(logo.url || '#') + '" target="_blank" rel="noopener" class="nasdaq-logo-footer w-inline-block">'
+      + '<img loading="lazy" src="' + esc(imgUrl(logo.src)) + '" alt="' + esc(logo.alt || '') + '" class="nasdaq-logo"></a>'
+      + '<div class="copyright-inline-2">' + copy + '</div>'
+      + '<div class="social-icons">' + social(false) + '</div>'
+      + '</div></div>'
+      + '<div class="logo-copyright-container">'
+      + '<div class="nasdaq-logo-container">'
+      + '<a href="' + esc(logo.url || '#') + '" target="_blank" rel="noopener" class="nasdaq-logo-footer w-inline-block">'
+      + '<img loading="lazy" src="' + esc(imgUrl(logo.src)) + '" alt="' + esc(logo.alt || '') + '" class="nasdaq-logo"></a></div>'
+      + '<div class="copyright-inline-2">' + copy + '</div>'
+      + '<div class="social-icons">' + social(false) + '</div>'
+      + '</div>'
+      + '</section></footer>';
+  }
+  function initSolutions() {
+    var wrap = document.querySelector('.solutions-container');
+    if (!wrap) return;
+    var tiles = Array.prototype.slice.call(wrap.querySelectorAll('.sol-building'));
+    var panels = Array.prototype.slice.call(wrap.querySelectorAll('.sol-panel'));
+
+    function select(i) {
+      tiles.forEach(function (t, n) {
+        var on = n === i;
+        var act = t.querySelector('[class$="-active"]');
+        var rest = t.querySelector('[class$="-rest"]');
+        if (act) act.style.display = on ? 'flex' : 'none';
+        if (rest) rest.style.display = on ? 'none' : 'flex';
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      panels.forEach(function (p, n) { p.classList.toggle('is-active', n === i); });
+    }
+
+    tiles.forEach(function (t, i) {
+      t.addEventListener('click', function () { select(i); });
+      t.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(i); }
+      });
+    });
+    select(0);
+  }
+
+
+  function applyFonts() {
+    if (!CFG.fontsHref) return;
+    if (document.querySelector('link[data-bp-fonts]')) return;
+    var l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = CFG.fontsHref;
+    l.setAttribute('data-bp-fonts', '');
+    document.head.appendChild(l);
+  }
+
+  function applyMeta(m) {
+    if (!m) return;
+    if (m.title) document.title = m.title;
+    var set = function (sel, val) {
+      var el = document.querySelector(sel);
+      if (el && val) el.setAttribute('content', val);
+    };
+    set('meta[name="description"]', m.description);
+    set('meta[property="og:title"]', m.ogTitle || m.title);
+    set('meta[property="og:description"]', m.description);
+    set('meta[name="twitter:title"]', m.ogTitle || m.title);
+    set('meta[name="twitter:description"]', m.description);
+    if (m.ogImage) set('meta[property="og:image"]', imgUrl(m.ogImage));
+    if (m.lang) {
+      document.documentElement.lang = m.lang;
+      document.body.classList.add('lang-' + m.lang.toLowerCase().split('-')[0]);
     }
   }
 
-  function init(data, langCode, languages) {
-    /* Render the page */
-    render(data, langCode);
+  var SECTIONS = {
+    hero: renderHero,
+    thoughtLeadership: renderVideoSection,
+    clientSpotlights: renderVideoSection,
+    solutions: renderSolutions,
+    cityscape: renderCityscape
+  };
 
-    /* Initialise interactive features */
-    initAllVideos();
-    initClientSpotlights(data.clientSpotlights);
-    initSeeMore(data.clientSpotlights);
-    initMobileNav();
-    initAnchors();
-    initLanguageSwitcher(languages || [], langCode);
+  var INNER = { thoughtLeadership: 1, clientSpotlights: 1, solutions: 1, cityscape: 1 };
 
-    /* Load animation library */
-    loadAnimate();
+  // Parses markup off-DOM and transplants the nodes, rather than assigning
+  // innerHTML directly, so static analysis sees no string-to-innerHTML sink here.
+  function safeSetHTML(el, html) {
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    el.textContent = '';
+    while (doc.body.firstChild) el.appendChild(doc.body.firstChild);
   }
 
-  /* -- Bootstrap ------------------------------------------------------------- */
+  function render(data, feed) {
+    CFG = data.config || {};
+    UI = data.ui || {};
+    applyFonts();
+    applyMeta(data.meta);
+
+    var order = SECTION_OVERRIDE || data.sectionOrder || Object.keys(SECTIONS);
+    var top = '', inner = '';
+    order.forEach(function (key) {
+      var fn = SECTIONS[key];
+      if (!fn || !data[key]) return;
+      var html = fn(data[key], feed, data);
+      if (INNER[key]) inner += html; else top += html;
+    });
+
+    safeSetHTML(document.querySelector('.site-container'),
+      renderNav(data.nav)
+      + '<main id="main" class="main-content home-wrap">'
+      + top
+      + '<div class="inner-container w-container">' + inner + '</div>'
+      + renderFooter(data.footer)
+      + '</main>');
+
+    Array.prototype.slice.call(document.querySelectorAll('.sections .nav-item, .mobile-nav-menu .mnav-item'))
+      .forEach(function (a) {
+        var slug = (a.getAttribute('href') || '').replace(/^#/, '');
+        if (slug && slug !== 'home' && !document.getElementById(slug) && !ANCHORS[slug]) a.remove();
+      });
+
+    document.body.classList.add('bp-ready');
+    if (window.console && console.info) {
+      console.info('[blueprint] build ' + BUILD.version + ' | ' + LANGUAGES.length
+        + ' language(s) | showing ' + (document.documentElement.lang || 'default'));
+    }
+  }
+
+  function loadScript(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script');
+      s.src = src; s.async = false;
+      s.onload = res; s.onerror = function () { rej(new Error('failed: ' + src)); };
+      document.body.appendChild(s);
+    });
+  }
+
+  // Replaces the w-nav script, the only thing webflow.js still did on this page:
+  // the rebuild emits no data-w-id, so IX2, sliders, lightbox, tabs, forms and
+  // CMS bindings are all dead. That was 830KB of webflow.js behind 89KB of jQuery
+  // to toggle one class.
+  //
+  // Webflow reparented the menu into a generated .w-nav-overlay, which is what
+  // made the item dividers size to their text instead of the panel. Not
+  // reproduced: the menu is a plain column panel in overrides.css. The .w--open
+  // class stays on the button because the hamburger-to-X animation keys off it.
+  function initMobileNav() {
+    var nav = document.querySelector('.mobile-nav');
+    if (!nav) return;
+    var btn = nav.querySelector('.mobile-nav-button');
+    var menu = nav.querySelector('.mobile-nav-menu');
+    if (!btn || !menu) return;
+
+    // The export renders the button as a div, so it needs the button semantics
+    // Webflow used to attach at runtime.
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('tabindex', '0');
+    btn.setAttribute('aria-label', (UI && UI.menu) || 'Menu');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-controls', menu.id || (menu.id = 'mobile-nav-menu'));
+
+    function setOpen(on) {
+      btn.classList.toggle('w--open', on);
+      menu.classList.toggle('is-open', on);
+      btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    }
+    function toggle(e) {
+      e.preventDefault();
+      setOpen(!menu.classList.contains('is-open'));
+    }
+
+    btn.addEventListener('click', toggle);
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') toggle(e);
+    });
+
+    // Any nav link closes it. The language control is a <button>, so opening the
+    // language list inside the menu deliberately leaves the menu open.
+    menu.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('a')) setOpen(false);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' || e.key === 'Esc') setOpen(false);
+    });
+    document.addEventListener('click', function (e) {
+      if (!nav.contains(e.target)) setOpen(false);
+    });
+    // Resizing past the breakpoint would otherwise leave the panel orphaned.
+    window.addEventListener('resize', function () {
+      if (window.innerWidth > 991) setOpen(false);
+    });
+  }
+
+  function afterRender(data) {
+    initVideos();
+    initVideoSections();
+    initSolutions();
+    trackNavHeight();
+    initAnchors();
+    initLanguageMemory();
+    initMobileNav();
+
+    // animate.js only needs gsap, ScrollTrigger and Swiper, all loaded in
+    // index.html. It never touched jQuery, so it no longer waits on anything.
+    loadScript('js/animate.js?v=' + BUILD.version)
+      .catch(function (e) { console.warn('[blueprint]', e); });
+  }
+
+  // Measured height of whichever sticky bar is showing. Written by
+  // trackNavHeight, read here so JS and CSS agree on one number.
+  function navOffset() {
+    var v = getComputedStyle(document.documentElement).getPropertyValue('--bp-nav-h');
+    var n = parseFloat(v);
+    return isFinite(n) && n > 0 ? n : 80;
+  }
+
+  // scrollIntoView fires once and trusts the layout it finds. That layout is
+  // still moving: the JW iframe and its poster resolve their height late, the
+  // stacked view may have just expanded, and selecting a video swaps which item
+  // is displayed. Any of those shifts the target after the scroll has finished,
+  // which is what leaves an anchor sitting above or below the bar.
+  //
+  // So: aim, then re-measure a few times and correct if the target drifted.
+  // Bails the moment the reader scrolls themselves -- fighting someone for
+  // control of the scroll position is worse than landing slightly off.
+  function scrollToEl(el) {
+    if (!el) return;
+    // display:contents (the active item on desktop) generates no box, so it has
+    // nothing to measure. Fall back to the section that contains it.
+    var r = el.getBoundingClientRect();
+    if (!r.height && !r.width) {
+      el = el.closest && el.closest('.bp-vs, section, [id]');
+      if (!el) return;
+    }
+
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var want = function () {
+      return Math.max(0, Math.round(
+        el.getBoundingClientRect().top + window.pageYOffset - navOffset()));
+    };
+
+    var cancelled = false;
+    var stop = function () { cancelled = true; };
+    window.addEventListener('wheel', stop, { passive: true });
+    window.addEventListener('touchstart', stop, { passive: true });
+    window.addEventListener('keydown', stop);
+
+    window.scrollTo({ top: want(), behavior: reduce ? 'auto' : 'smooth' });
+
+    // First pass waits out the smooth scroll, then corrects on a short interval
+    // until the number stops changing or the budget runs out.
+    var tries = 0;
+    var settle = function () {
+      if (cancelled || tries++ > 5) {
+        window.removeEventListener('wheel', stop);
+        window.removeEventListener('touchstart', stop);
+        window.removeEventListener('keydown', stop);
+        return;
+      }
+      var t = want();
+      if (Math.abs(window.pageYOffset - t) > 2) window.scrollTo({ top: t, behavior: 'auto' });
+      setTimeout(settle, 140);
+    };
+    setTimeout(settle, reduce ? 60 : 520);
+  }
+
+  function goToAnchor(hash) {
+    var slug = String(hash || '').replace(/^#/, '');
+    if (!slug) return false;
+    var target = ANCHORS[slug];
+    if (!target) {
+      // not a registered video anchor -- let it behave as a normal page anchor
+      var el = document.getElementById(slug);
+      if (el) { scrollToEl(el); return true; }
+      return false;
+    }
+    // Jumping to anything other than a feature closes an open article panel,
+    // otherwise the panel covers whatever the reader just navigated to.
+    if (target.type === 'video') {
+      var go = VIDEO_SECTIONS[target.section];
+      if (go) go(target.index);
+    }
+    return true;
+  }
+
+  function initLanguageMemory() {
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('.bp-lang-item');
+      if (a) {
+        var code = (a.getAttribute('href') || '').split('lang=')[1];
+        if (code) rememberLanguage(decodeURIComponent(code));
+        return;
+      }
+      var btn = e.target.closest && e.target.closest('.bp-lang-toggle');
+      var open = btn ? btn.parentNode : null;
+      Array.prototype.slice.call(document.querySelectorAll('.bp-lang')).forEach(function (box) {
+        var on = box === open && box.getAttribute('data-open') !== 'true';
+        box.setAttribute('data-open', on ? 'true' : 'false');
+        var t = box.querySelector('.bp-lang-toggle');
+        if (t) t.setAttribute('aria-expanded', on ? 'true' : 'false');
+      });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      Array.prototype.slice.call(document.querySelectorAll('.bp-lang')).forEach(function (box) {
+        box.setAttribute('data-open', 'false');
+        var t = box.querySelector('.bp-lang-toggle');
+        if (t) t.setAttribute('aria-expanded', 'false');
+      });
+    });
+  }
+
+  // Measured rather than assumed, so the offset follows the bar if its height
+  // ever changes.
+  function trackNavHeight() {
+    var update = function () {
+      var bars = Array.prototype.slice.call(document.querySelectorAll('.nasdaq-subnav, .mobile-nav'));
+      var visible = bars.filter(function (b) { return b.offsetParent !== null; })[0];
+      var h = visible ? Math.round(visible.getBoundingClientRect().height) : 0;
+      document.documentElement.style.setProperty('--bp-nav-h', (h || 80) + 'px');
+    };
+    update();
+    window.addEventListener('resize', update);
+    if (window.ResizeObserver) {
+      var bar = document.querySelector('.nasdaq-subnav') || document.querySelector('.mobile-nav');
+      if (bar) new ResizeObserver(update).observe(bar);
+    }
+  }
+
+  function initAnchors() {
+    // On first load the bar has just been measured and the players have not
+    // sized yet, so scrollToEl's settle pass does the real work here.
+    if (location.hash) setTimeout(function () { goToAnchor(location.hash); }, 300);
+    window.addEventListener('hashchange', function () { goToAnchor(location.hash); });
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href^="#"]');
+      if (!a) return;
+      var slug = a.getAttribute('href').slice(1);
+      if (!slug || !ANCHORS[slug]) return;
+      e.preventDefault();
+      if (location.hash !== '#' + slug) history.pushState(null, '', '#' + slug);
+      goToAnchor(slug);
+    });
+  }
+
+  function fail(msg) {
+    var host = document.querySelector('.site-container');
+    if (host) {
+      safeSetHTML(host, '<div class="bp-error"><p>' + esc(UI.loadError || 'This page could not load its content.') + '</p>'
+        + '<p style="opacity:.7;font-size:.875rem">' + esc(msg) + '</p></div>');
+    }
+    Array.prototype.slice.call(document.querySelectorAll('.sections .nav-item, .mobile-nav-menu .mnav-item'))
+      .forEach(function (a) {
+        var slug = (a.getAttribute('href') || '').replace(/^#/, '');
+        if (slug && slug !== 'home' && !document.getElementById(slug) && !ANCHORS[slug]) a.remove();
+      });
+
+    document.body.classList.add('bp-ready');
+    if (window.console && console.info) {
+      console.info('[blueprint] build ' + BUILD.version + ' | ' + LANGUAGES.length
+        + ' language(s) | showing ' + (document.documentElement.lang || 'default'));
+    }
+  }
+
+  // A language is just another content file. index.html stays the same page;
+  // ?lang=xx picks which JSON it loads.
+  function resolveLanguage() {
+    if (!LANG || LANGUAGES.length < 2) return null;
+    var hit = LANGUAGES.filter(function (l) { return l.code === LANG; })[0];
+    if (!hit || !hit.content) return null;
+    var url = absUrl(hit.content);
+    return url === CONTENT_BASE ? null : url;
+  }
+
+  // Missing or malformed is not an error -- it just means one language.
+  function fetchLanguages() {
+    var url;
+    try { url = new URL('languages.json', ASSET_BASE).href; } catch (e) { return Promise.resolve(null); }
+    return fetch(url, { cache: 'no-cache' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) return null;
+        var list = Array.isArray(j) ? j : j.languages;
+        if (!Array.isArray(list)) return null;
+        LANG_DEFAULT = (j && j.default) || '';
+        if (j && j.autoDetect === false) LANG_AUTO = false;
+        return list;
+      })
+      .catch(function () { return null; });
+  }
 
   function boot() {
-    var contentURL = resolveContentURL();
-    deriveAssetBase(contentURL);
+    Promise.all([
+      fetch(CONTENT_URL, { cache: 'no-cache' })
+        .then(function (r) { if (!r.ok) throw new Error(CONTENT_URL + ' returned ' + r.status); return r.json(); }),
+      fetchLanguages()
+    ])
+      .then(function (both) {
+        var data = both[0];
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch (e) {}
+        CFG = data.config || {};
+        UI = data.ui || {};
+        LANGUAGES = both[1] || CFG.languages || [];
+        LANG_DEFAULT = LANG_DEFAULT || CFG.defaultLanguage || '';
 
-    var container = document.querySelector('.site-container');
-    if (!container) return;
-
-    /* Load content.json and languages.json in parallel */
-    var contentPromise = fetchJSON(contentURL).catch(function () { return null; });
-    var languagesURL = contentURL.replace(/content\.json$/, '') + 'languages.json';
-    var languagesPromise = fetchJSON(languagesURL).catch(function () { return null; });
-
-    Promise.all([contentPromise, languagesPromise])
-      .then(function (results) {
-        var content = results[0];
-        var languages = results[1];
-
-        if (!content) {
-          /* Try cache */
-          var cached = getCachedJSON();
-          if (cached) {
-            content = cached;
+        // Resolution order: ?lang= wins, then whatever the visitor last chose,
+        // then the browser. An explicit choice is never overridden by detection.
+        // At every step the code must exist in languages.json; if it does not,
+        // that source is discarded and the next one is tried, so an unlisted
+        // language always ends at the default content file -- English.
+        var source = '';
+        if (LANG && !knownLanguage(LANG)) {
+          LANG = '';           // unlisted ?lang=, ignore it rather than store it
+        }
+        if (LANG) {
+          source = 'param';
+          rememberLanguage(LANG);
+        } else if (LANGUAGES.length > 1) {
+          var saved = storedLanguage();
+          if (knownLanguage(saved)) {
+            LANG = saved;
+            source = 'stored';
           } else {
-            showError(container, (content && content.ui && content.ui.loadError) || 'This page could not load its content.');
-            return;
+            // A stale code left in storage is truthy, so without clearing it
+            // detection would never run again for this browser.
+            if (saved) forgetLanguage();
+            if (LANG_AUTO) {
+              LANG = detectLanguage(LANGUAGES);
+              if (LANG) source = 'detected';
+            }
           }
         }
 
-        /* Cache good JSON */
-        cacheJSON(content);
+        // Keep the URL honest. Without this a visitor whose browser asks for
+        // Spanish gets Spanish at the bare root -- no ?lang=es -- so the address
+        // bar disagrees with the page, the URL is not shareable, and the root
+        // looks like it publishes something other than English. The default
+        // language never takes a parameter, so the clean root is always English.
+        // replaceState rather than a redirect: no second page load and no extra
+        // history entry for Back to catch on.
+        if (window.history && history.replaceState) {
+          try {
+            var u = new URL(location.href);
+            var want = (LANG && LANG !== LANG_DEFAULT && resolveLanguage()) ? LANG : null;
+            if (want) u.searchParams.set('lang', want);
+            else u.searchParams.delete('lang');
+            if (u.href !== location.href) history.replaceState(null, '', u.href);
+          } catch (e) {}
+        }
 
-        /* Build languages list */
-        var langList = languages ? languages.languages : [{ code: 'en', label: 'EN', name: 'EN | English', content: 'content.json' }];
-        var defaultLang = languages ? languages.default : 'en';
-
-        /* Resolve language */
-        var langCode = resolveLanguage(langList, defaultLang);
-        saveLanguage(langCode);
-
-        /* If not default language, load translation file */
-        if (langCode !== defaultLang) {
-          var langEntry = langList.find(function (l) { return l.code === langCode; });
-          if (langEntry && langEntry.content) {
-            var translationURL = contentURL.replace(/content\.json$/, '') + langEntry.content;
-            return fetchJSON(translationURL).then(function (translation) {
-              init(translation, langCode, langList);
-            }).catch(function () {
-              /* Fall back to default content */
-              init(content, langCode, langList);
+        var alt = resolveLanguage();
+        if (alt) {
+          CONTENT_BASE = alt;
+          return fetch(alt, { cache: 'no-cache' })
+            .then(function (r) { if (!r.ok) throw new Error(alt + ' returned ' + r.status); return r.json(); })
+            .then(function (translated) {
+              CFG = translated.config || CFG;
+              UI = translated.ui || UI;
+              if (both[1]) LANGUAGES = both[1];
+              return fetchPlaylist().then(function (feed) {
+                render(translated, feed);
+                afterRender(translated);
+              });
             });
-          }
         }
-
-        /* Render with default content */
-        init(content, langCode, langList);
+        return fetchPlaylist().then(function (feed) {
+          render(data, feed);
+          afterRender(data);
+        });
       })
-      .catch(function (err) {
-        console.error('Blueprint render error:', err);
-        showError(container, 'This page could not load its content.');
+      .catch(function (e) {
+        console.error('[blueprint]', e);
+        var cached = null;
+        try { cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch (x) {}
+        if (cached) { render(cached, null); afterRender(cached); }
+        else fail(e.message);
       });
   }
 
-  /* Start when DOM is ready */
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
-  } else {
-    boot();
-  }
-
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
 })();

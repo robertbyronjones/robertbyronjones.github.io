@@ -111,10 +111,16 @@ input.w-button {
   text-decoration: inherit;
 }
 .w-popover {
-  position-anchor: none;
-}
-.w-popover[popover]:not(:popover-open) {
-  display: none;
+  border: 0;
+  padding: 0;
+  background-color: transparent;
+  color: inherit;
+  overflow: visible;
+  position: fixed;
+  inset: auto;
+  margin: 8px;
+  position-anchor: auto;
+  position-area: top center;
 }
 html[data-w-dynpage] [data-w-cloak] {
   color: transparent !important;
