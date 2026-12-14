@@ -72,5 +72,22 @@
   <script src="js/vendor/ScrollTrigger.min.js"></script>
   <script src="js/vendor/swiper-bundle.min.js"></script>
   <script src="js/render.js?v=202608192100"></script>
+  <script>
+  /* Archive: the live NDX vs SPX chart only works on nasdaq.com, so show a still of it. */
+  (function () {
+    function swap() {
+      document.querySelectorAll('iframe[src*="nasdaq-100-chart-ndx-spx"]').forEach(function (f) {
+        var img = document.createElement('img');
+        img.src = 'images/ndx-spx-chart.webp';
+        img.alt = 'Chart comparing percent change of the Nasdaq-100 (NDX) and S&P 500 (SPX) since 2017';
+        img.loading = 'lazy';
+        img.style.cssText = 'display:block;width:100%;height:auto;';
+        f.replaceWith(img);
+      });
+    }
+    new MutationObserver(swap).observe(document.documentElement, { childList: true, subtree: true });
+    swap();
+  })();
+  </script>
 </body>
 </html>
