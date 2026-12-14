@@ -897,33 +897,7 @@ function getCookie(name) {
 	return v ? v[2] : null;
 }
 
-if (!getCookie('gatedFormComplete')) {
-	jQuery(window).on("load scroll touchmove", function() {
-		if (!getCookie('gatedFormComplete')) {
-			if (jQuery(document).scrollTop() >= (jQuery(".our-respondent-bar.Sec02").position().top - 600)) {
-				if(!jQuery('a.downloadform').hasClass('click-added')){	
-					jQuery('html').addClass('is-locked');
-				}
-				if(!(jQuery('.marketoform2').hasClass("success"))){
-					jQuery('a.downloadform:not(.click-added)').trigger('click').addClass('click-added');
-				}
-			}else{
-				jQuery(".our-respondent-bar.Sec02").removeClass('is-form-show');
-				jQuery('a.downloadform').removeClass('click-added');
-				jQuery('.marketoform2').removeClass('success').removeAttr("style");
-			};
-			
-			if (jQuery(document).scrollTop() >= (jQuery(".our-respondent-bar.Sec03").position().top - 40)) {	
-				jQuery('html, body').removeClass('is-locked');
-				jQuery(".our-respondent-bar.Sec02").removeClass('is-form-show');
-				
-			}else{
-				jQuery(".our-respondent-bar.Sec02").removeClass('is-form-show');
-			};
-		}
-	});
-}
-
+/* Portfolio archive: sign-up form removed. */
 setInterval(function(){
 	if(jQuery('.marketoform2 .form__success-msg__title').length > 0){
 		setTimeout(function(){
