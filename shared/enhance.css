@@ -1,0 +1,11 @@
+/* Shared enhancements: reveal on scroll and growing bars. Off for reduced motion. */
+.rx-on .rx { opacity: 0; transform: translateY(18px); transition: opacity .8s cubic-bezier(.2,.7,.2,1), transform .8s cubic-bezier(.2,.7,.2,1); }
+.rx-on .rx.rx-in { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .bx:not(.bx-in) .Lchart { width: 0 !important; }
+  .bx .Lchart { transition: width 1s cubic-bezier(.2,.7,.2,1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+:focus-visible { outline: 2px solid #50B9DA; outline-offset: 2px; }

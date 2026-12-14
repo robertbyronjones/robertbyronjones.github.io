@@ -666,18 +666,21 @@ jQuery(function(){
 	
 	}
 	
-	oilCanvaspieChartinit();
-	circchart1init();
-	circchart2init();
-	circchart3init();	
-	circchart4init();
-	circchart5init();
-	circchart6init();
-	circchart7init();
-	circchart8init();
-	circchart9init();
-	circchart10init();
-	circchart11init();
+	/* Archive: draw each chart when it scrolls into view, so its animation is seen. */
+	(function () {
+		var map = { oilChart: oilCanvaspieChartinit, 'cir-chart1': circchart1init, 'cir-chart2': circchart2init, 'cir-chart3': circchart3init,
+			circlechart5: circchart4init, circlechart6: circchart5init, circlechart7: circchart6init, circlechart8: circchart7init,
+			'cir-chart10': circchart8init, 'cir-chart11': circchart9init, 'cir-chart12': circchart10init, 'cir-chart13': circchart11init };
+		function drawn(c) { var all = (window.Chart && Chart.instances) || {}; return Object.keys(all).some(function (k) { return all[k].chart && all[k].chart.canvas === c; }); }
+		var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+		if (reduce || !('IntersectionObserver' in window)) { Object.keys(map).forEach(function (id) { map[id](); }); return; }
+		var io = new IntersectionObserver(function (entries) {
+			entries.forEach(function (e) {
+				if (e.isIntersecting) { io.unobserve(e.target); if (!drawn(e.target)) map[e.target.id](); }
+			});
+		}, { threshold: 0.35 });
+		Object.keys(map).forEach(function (id) { var c = document.getElementById(id); if (c) io.observe(c); else map[id](); });
+	})();
 	
 	jQuery('.filter-bar ul li a').click(function(e) {
         e.preventDefault();
@@ -703,19 +706,19 @@ jQuery(function(){
 			}
 		}
 		
-		oilCanvaspieChart.destroy();		
+		oilCanvaspieChart && oilCanvaspieChart.destroy();		
 		oilCanvaspieChartinit();
 		
-		circchart1initfn.destroy();		
+		circchart1initfn && circchart1initfn.destroy();		
 		circchart1init();	
 		
-		circchart5initfn.destroy();		
+		circchart5initfn && circchart5initfn.destroy();		
 		circchart5init();
 		
-		circchart2initfn.destroy();
-		circchart3initfn.destroy();	
-		circchart6initfn.destroy();
-		circchart7initfn.destroy();	
+		circchart2initfn && circchart2initfn.destroy();
+		circchart3initfn && circchart3initfn.destroy();	
+		circchart6initfn && circchart6initfn.destroy();
+		circchart7initfn && circchart7initfn.destroy();	
 		
 		setTimeout(function(){	
 			circchart2init();
@@ -727,19 +730,19 @@ jQuery(function(){
 			circchart7init();
 		},1500);
 		
-		circchart4initfn.destroy();		
+		circchart4initfn && circchart4initfn.destroy();		
 		circchart4init();
 		
-		circchart8initfn.destroy();		
+		circchart8initfn && circchart8initfn.destroy();		
 		circchart8init();
 		
-		circchart9initfn.destroy();		
+		circchart9initfn && circchart9initfn.destroy();		
 		circchart9init();
 		
-		circchart10initfn.destroy();		
+		circchart10initfn && circchart10initfn.destroy();		
 		circchart10init();
 		
-		circchart11initfn.destroy();		
+		circchart11initfn && circchart11initfn.destroy();		
 		circchart11init();
     });
 	
@@ -759,19 +762,19 @@ jQuery(function(){
 			jQuery(this).parents('.fadeContentInner').find('.chartFadeState:nth-of-type(1)').show();
 		}
 		
-		circchart4initfn.destroy();		
+		circchart4initfn && circchart4initfn.destroy();		
 		circchart4init();
 		
-		circchart8initfn.destroy();		
+		circchart8initfn && circchart8initfn.destroy();		
 		circchart8init();
 		
-		circchart9initfn.destroy();		
+		circchart9initfn && circchart9initfn.destroy();		
 		circchart9init();
 		
-		circchart10initfn.destroy();		
+		circchart10initfn && circchart10initfn.destroy();		
 		circchart10init();
 		
-		circchart11initfn.destroy();		
+		circchart11initfn && circchart11initfn.destroy();		
 		circchart11init();
     });
 	
@@ -783,36 +786,36 @@ jQuery(function(){
 	
 	jQuery(window).on('resize', function(){
 		if(jQuery(window).width() > 767) {
-			oilCanvaspieChart.destroy();		
+			oilCanvaspieChart && oilCanvaspieChart.destroy();		
 			oilCanvaspieChartinit();
 			
-			circchart1initfn.destroy();		
+			circchart1initfn && circchart1initfn.destroy();		
 			circchart1init();	
 			
-			circchart5initfn.destroy();		
+			circchart5initfn && circchart5initfn.destroy();		
 			circchart5init();
 			
-			circchart2initfn.destroy();
-			circchart3initfn.destroy();	
-			circchart6initfn.destroy();
-			circchart7initfn.destroy();	
+			circchart2initfn && circchart2initfn.destroy();
+			circchart3initfn && circchart3initfn.destroy();	
+			circchart6initfn && circchart6initfn.destroy();
+			circchart7initfn && circchart7initfn.destroy();	
 			circchart2init();
 			circchart6init();
 			circchart3init();
 			circchart7init();
-			circchart4initfn.destroy();		
+			circchart4initfn && circchart4initfn.destroy();		
 			circchart4init();
 			
-			circchart8initfn.destroy();		
+			circchart8initfn && circchart8initfn.destroy();		
 			circchart8init();
 			
-			circchart9initfn.destroy();		
+			circchart9initfn && circchart9initfn.destroy();		
 			circchart9init();
 			
-			circchart10initfn.destroy();		
+			circchart10initfn && circchart10initfn.destroy();		
 			circchart10init();
 			
-			circchart11initfn.destroy();		
+			circchart11initfn && circchart11initfn.destroy();		
 			circchart11init();
 		}
 	})
