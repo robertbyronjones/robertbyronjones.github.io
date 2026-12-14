@@ -1,0 +1,273 @@
+body {
+  color: #333;
+  font-family: Arial, Helvetica Neue, Helvetica, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  overflow: hidden;
+}
+
+.body {
+  background-color: rgba(0, 0, 0, 0);
+  overflow: hidden;
+}
+
+.headline {
+  z-index: 11;
+  color: #fff;
+  text-align: center;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  margin-left: 4%;
+  margin-right: 4%;
+  padding-bottom: 2%;
+  font-family: Inter, sans-serif;
+  font-size: 5vw;
+  font-weight: 300;
+  line-height: 100%;
+  display: flex;
+  position: static;
+}
+
+.html-embed {
+  z-index: 10;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  justify-content: center;
+  align-items: center;
+  display: block;
+  position: absolute;
+  overflow: hidden;
+}
+
+.image-container {
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  background-image: url('../images/Grid-Header-Still.jpg');
+  background-position: 50% 0;
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-attachment: scroll;
+  flex-direction: row;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  display: block;
+  position: absolute;
+  top: 0%;
+  bottom: 0%;
+  left: 0%;
+  right: 0%;
+  overflow: hidden;
+}
+
+.headline-container {
+  z-index: 11;
+  width: 100%;
+  height: 33.34%;
+  flex-direction: column;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  display: flex;
+  position: static;
+}
+
+.eyebrow {
+  z-index: 12;
+  border-bottom: 2px solid #0092bc;
+  flex: none;
+  align-items: center;
+  margin-top: 0%;
+  margin-bottom: 0;
+  margin-left: 0%;
+  padding-bottom: 1%;
+  padding-left: 5%;
+  display: none;
+  position: absolute;
+}
+
+.text-block-2 {
+  color: #fff;
+  font-family: Inter, sans-serif;
+  font-size: 2.25vw;
+  font-weight: 200;
+  line-height: 100%;
+}
+
+.subhead {
+  color: #0092bc;
+  text-align: center;
+  flex-direction: column;
+  justify-content: flex-end;
+  margin-left: 0%;
+  margin-right: 0%;
+  font-family: Inter, sans-serif;
+  font-size: 2.75vw;
+  font-weight: 300;
+  line-height: 100%;
+  display: flex;
+}
+
+.header-container-flex {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: fill;
+  justify-content: center;
+  align-items: center;
+  display: flex;
+  position: absolute;
+  overflow: hidden;
+}
+
+.eyebrow-container {
+  width: 100%;
+  height: 33.33%;
+  flex-direction: column;
+  flex: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 0;
+  padding-bottom: 0;
+  display: flex;
+  position: static;
+}
+
+.head-subhead-container {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+}
+
+.spacer {
+  width: 100%;
+  height: 33.33%;
+  flex: none;
+  position: static;
+}
+
+@media screen and (max-width: 991px) {
+  .headline {
+    text-align: center;
+    font-size: 5.5vw;
+    line-height: 100%;
+  }
+
+  .text-block-2 {
+    font-size: 3vh;
+  }
+
+  .subhead {
+    margin-left: 0%;
+    margin-right: 0%;
+    font-size: 3.5vw;
+    line-height: 100%;
+  }
+
+  .header-container-flex {
+    height: 100%;
+  }
+}
+
+@media screen and (max-width: 767px) {
+  .headline {
+    text-align: center;
+    margin-left: 13%;
+    margin-right: 13%;
+    padding-bottom: 2%;
+    font-size: 7.5vw;
+  }
+
+  .headline-container {
+    height: 70%;
+    justify-content: flex-start;
+  }
+
+  .text-block-2 {
+    font-size: 20px;
+  }
+
+  .subhead {
+    font-size: 4vw;
+    line-height: 100%;
+  }
+
+  .eyebrow-container {
+    height: 30%;
+  }
+
+  .spacer {
+    height: 0%;
+  }
+}
+
+@media screen and (max-width: 479px) {
+  .headline {
+    text-align: center;
+    justify-content: center;
+    margin-left: 10%;
+    margin-right: 10%;
+    padding-bottom: 4%;
+    font-size: 8vw;
+    line-height: 100%;
+  }
+
+  .html-embed {
+    flex-direction: row;
+    flex: none;
+    justify-content: center;
+    align-items: center;
+    display: block;
+    position: static;
+  }
+
+  .headline-container {
+    height: 70%;
+    justify-content: flex-start;
+  }
+
+  .eyebrow {
+    width: 100%;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    padding-bottom: 3%;
+    padding-left: 0%;
+    display: block;
+    position: absolute;
+  }
+
+  .text-block-2 {
+    text-align: center;
+    font-size: 15px;
+  }
+
+  .subhead {
+    font-size: 4vw;
+    line-height: 100%;
+  }
+
+  .header-container-flex {
+    display: flex;
+  }
+
+  .head-subhead-container {
+    flex: none;
+    position: absolute;
+  }
+
+  .spacer {
+    height: 0%;
+  }
+}
+
+
