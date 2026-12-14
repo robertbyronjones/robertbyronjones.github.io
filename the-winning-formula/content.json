@@ -1,0 +1,151 @@
+{
+  "_meta": {
+    "version": 2,
+    "lastEditedNote": "Edit values below. See README.md for the field guide. Save via GitHub's web UI to publish.",
+    "thumbnailFields": "Each episode has a `guest` (name shown on the thumbnail) and `subtitle` (credential under the name on the thumbnail). Both are editable.",
+    "note": "Video content is pulled live from the JW playlist. This file holds only site chrome: site, ticker, hero, moments, hosts, contact."
+  },
+  "site": {
+    "title": "The Winning Formula | Nasdaq",
+    "description": "Nasdaq's original series connecting the business of sport with the business of capital."
+  },
+  "ticker": {
+    "label": "NEWS & UPDATES",
+    "scrollDurationSeconds": 90,
+    "items": [
+      {
+        "headline": "Nasdaq's The Winning Formula wins the 2026 Award for Best B2B Branded Content Series from Digiday",
+        "url": "https://digiday.com/announcement/awards/nfl-verizon-nbcuniversal-and-adobe-are-among-the-2026-digiday-content-marketing-awards-winners/"
+      },
+      {
+        "headline": "Maria Sharapova announces the launch of her Pretty Tough podcast on The Winning Formula",
+        "url": "https://www.youtube.com/watch?v=PMB6MCcJtGA"
+      },
+      {
+        "headline": "The Winning Formula Is Nominated for a Shorty Award for Best Branded Content Series",
+        "url": "https://shortyawards.com/18th/nasdaq-the-winning-formula-with-joel-kolani-and-poppy-shen"
+      },
+      {
+        "headline": "Reggie Bush Announces his New United Athlete Tour On The Winning Formula",
+        "url": "https://www.youtube.com/watch?v=rVNtyedrBAc"
+      },
+      {
+        "headline": "Mercedes AMG PETRONAS Formula 1 Team and Nasdaq Launch a New Winning Formula Offshoot Called \"Accelerating Leadership\"",
+        "url": "https://www.nasdaq.com/press-release/mercedes-amg-petronas-formula-one-team-nasdaq-join-forces-accelerate-innovation-2025"
+      },
+      {
+        "headline": "The Winning Formula is a 2026 Webby Honoree In the \"Best Branded Podcast\" Category",
+        "url": "https://winners.webbyawards.com/2026/podcasts/features/best-branded-podcast-or-segment/373326/nasdaqs-the-winning-formula"
+      },
+      {
+        "headline": "Terrence Murphy Announces The new Synergy Sports Capital Firm In Partnership with Reggie Bush",
+        "url": "https://frontofficesports.com/reggie-bush-terrence-murphy-launch-pe-firm-for-emerging-leagues/"
+      },
+      {
+        "headline": "Former NBA MVP Derrick Rose Announces his New Book \"The Pooh Print\" on The Winning Formula",
+        "url": "https://www.youtube.com/watch?v=wYkovolDU30"
+      }
+    ]
+  },
+  "hero": {
+    "eyebrow": "Nasdaq Original Series",
+    "wordmarkFallback": {
+      "title": "The Winning Formula",
+      "subtitle": "Presented by Mercedes-AMG Petronas Formula One Team"
+    },
+    "intro": "The Winning Formula is the preeminent destination for breaking news and insightful discussions around the business of sports. Through sit-down conversations with high-profile athlete-entrepreneurs, league executives and team owners, we cover major announcements and explore the intersection of sports, business and technology."
+  },
+  "moments": {
+    "eyebrow": "In Conversation",
+    "headline": "Moments from the <em>series.</em>",
+    "autoAdvanceMs": 4000,
+    "slides": [
+      {
+        "guest": "Marques Colston",
+        "guestLabel": "Athlete Founder",
+        "photo": "./images/MarquesColston_TWF_0224255_0.jpg",
+        "photoAlt": "Marques Colston on The Winning Formula at Nasdaq MarketSite",
+        "headline": "From the end zone to the <em>endowment.</em>",
+        "subhead": "On founding Champion Venture Partners and translating locker-room discipline into disciplined capital allocation."
+      },
+      {
+        "guest": "Wolff & Russell",
+        "guestLabel": "Mercedes-AMG Petronas F1",
+        "photo": "./images/MercedesF1_TWF_06162536.jpg",
+        "photoAlt": "Toto Wolff and George Russell of Mercedes-AMG Petronas F1 at Nasdaq",
+        "headline": "Accelerating <em>leadership</em> at 200 mph.",
+        "subhead": "Toto Wolff and George Russell on building a championship team and the business behind the grid."
+      },
+      {
+        "guest": "Kelley O'Hara",
+        "guestLabel": "2x World Cup Champion",
+        "photo": "./images/KelleyOHara_05082527.jpg",
+        "photoAlt": "Kelley O'Hara on The Winning Formula",
+        "headline": "The business case for <em>women's sports.</em>",
+        "subhead": "On the explosive growth of women's athletics and how her podcast is reshaping athlete-led media."
+      },
+      {
+        "guest": "Alex Honnold",
+        "guestLabel": "Free-Solo Climber",
+        "photo": "./images/AlexHannold_TWF_06052532.jpg",
+        "photoAlt": "Alex Honnold on The Winning Formula",
+        "headline": "Risk, routine, and the economics of the <em>impossible.</em>",
+        "subhead": "The free-solo climbing icon on calculated risk, philanthropy, and long-term focus."
+      },
+      {
+        "guest": "Alejandro Bedoya",
+        "guestLabel": "Major League Soccer",
+        "photo": "./images/TWF - Alejandro Bedoya_Still-4_0.png",
+        "photoAlt": "Alejandro Bedoya on The Winning Formula",
+        "headline": "On the growth of MLS and <em>building beyond the field.</em>",
+        "subhead": "The Philadelphia Union captain on his soccer journey and the career he's building off the pitch."
+      },
+      {
+        "guest": "Jordan Chiles",
+        "guestLabel": "Olympic Gold Medalist",
+        "photo": "./images/mc_080814162.jpg",
+        "photoAlt": "Jordan Chiles on The Winning Formula",
+        "headline": "Building the <em>winning</em> mindset.",
+        "subhead": "Translating discipline into success."
+      }
+    ]
+  },
+  "hosts": {
+    "eyebrow": "The Hosts",
+    "headline": "The voices <em>behind the series.</em>",
+    "people": [
+      {
+        "name": "Joel Kolani",
+        "title": "Host & Producer",
+        "photo": "./images/JoelKolani.png",
+        "photoAlt": "Joel Kolani",
+        "bio": "Joel is the co-host and producer of The Winning Formula and a former sports radio host with expertise across the NFL, NBA, MLB, European soccer, and F1. He brings a business lens and fans passion to every conversation."
+      },
+      {
+        "name": "Poppy Shen",
+        "title": "Journalist & Video Producer · Nasdaq",
+        "photo": "./images/PoppyShen.png",
+        "photoAlt": "Poppy Shen",
+        "bio": "A journalist and video producer with experience at Yahoo, AOL, and CNN. Poppy has covered stories spanning sports, culture, and the AAPI community, and brings depth and empathy to every interview."
+      }
+    ]
+  },
+  "awards": {
+    "_note": "Awards stays hidden until items has at least one entry. placeAfter accepts: hero, featured, series, moments, hosts, contact.",
+    "eyebrow": "",
+    "headline": "",
+    "placeAfter": "hosts",
+    "imageSize": 180,
+    "imageSizeMobile": 130,
+    "gap": 32,
+    "gapMobile": 24,
+    "items": []
+  },
+  "contact": {
+    "heading": "Feature & Collaboration Inquiries",
+    "text": "Interested in being featured on The Winning Formula or partnering with our team? Contact us at:",
+    "email": "thewinningformula@nasdaq.com",
+    "subject": "Featured Talent for The Winning Formula",
+    "body": "Thanks for your interest in The Winning Formula!"
+  }
+}
