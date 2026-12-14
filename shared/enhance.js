@@ -93,21 +93,32 @@
     }, { threshold: 0.3 });
   }
 
-  // Background videos: load and play only while visible
+  // Background videos: load and play only while visible. In a slider, only the current slide plays.
   function videos() {
     var vids = all('video[data-autoplay]');
     if (!vids.length) return;
     if (!hasIO) { vids.forEach(function (v) { v.preload = 'auto'; v.play(); }); return; }
+    var seen = new Map();
+    function current(v) { var s = v.closest('.slick-slide'); return !s || s.classList.contains('slick-current'); }
+    function update(v) {
+      if (seen.get(v) && current(v)) {
+        if (v.preload !== 'auto') v.preload = 'auto';
+        if (!still && v.paused) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+      } else if (!v.paused) v.pause();
+    }
     var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) {
-        var v = e.target;
-        if (e.isIntersecting && e.intersectionRatio > 0.4) {
-          if (v.preload !== 'auto') { v.preload = 'auto'; }
-          if (!still) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
-        } else if (!v.paused) v.pause();
-      });
+      entries.forEach(function (e) { seen.set(e.target, e.isIntersecting && e.intersectionRatio > 0.4); update(e.target); });
     }, { threshold: [0, 0.4, 0.8] });
     vids.forEach(function (v) { io.observe(v); });
+    if ('MutationObserver' in window) {
+      new MutationObserver(function (list) {
+        list.forEach(function (m) {
+          if (m.target.classList && m.target.classList.contains('slick-slide')) {
+            Array.prototype.forEach.call(m.target.querySelectorAll('video[data-autoplay]'), update);
+          }
+        });
+      }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    }
   }
 
   function start() {

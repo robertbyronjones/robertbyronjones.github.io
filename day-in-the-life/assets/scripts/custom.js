@@ -40,6 +40,7 @@ jQuery('.banner-box .text a.readstory').click(function(e) {
 });
 
 window.onload = function onLoad() {
+  if (!window.ProgressBar) return;  /* library was never included; skip the loader ring */
   var progressBar = 
     new ProgressBar.Circle('#progress', {
       color: '#0092BC',
