@@ -1,0 +1,4 @@
+/* Archive: the Nasdaq nav (48px) is gone, so the hero fills the full screen. */
+.banner-box .container { min-height: calc(100vh - 89px); }
+.banner-box .middlecontent { min-height: calc(100vh - 289px); }
+@media (max-width: 767px) { .banner-box.step2 .middlecontent { min-height: calc(100vh - 429px); } }
