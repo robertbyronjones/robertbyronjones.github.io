@@ -891,7 +891,7 @@ body.is-locked { overflow: hidden; }
 	.nasdaq-foot .footer .footer__links.col-2 { width: 26%; }
 	.nasdaq-foot .footer .col-4 { width: 25%; }
 	.nasdaq-foot .footer { padding: 70px 0px; }
-	.banner-box .slideitem video { height: calc(100vh - 55px); }
+	.banner-box .slideitem video { height: 100vh; }
 	
 	.nasdaq-foot .footer .disclaimer { padding-left: 0px; padding-right: 0px; }
 	.nasdaq-foot .footer .disclaimer p { padding: 0px 20px; }
