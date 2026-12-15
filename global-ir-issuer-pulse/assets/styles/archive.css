@@ -1,0 +1,9 @@
+/* Portfolio archive: hero fills the screen, headline centered and solid, Read more at the bottom. */
+.banner-bar { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; }
+.banner-bar > .wrapper { flex: 1; display: flex; flex-direction: column; width: 100%; padding-bottom: 36px; }
+.banner-bar .text { margin: auto; padding: 0; max-width: 760px; text-align: center; }
+.banner-bar p { font-weight: 300; text-shadow: 0 2px 24px rgba(8, 6, 42, .55); }
+.banner-bar .more { margin: 0 auto; }
+@media (max-width: 767px) {
+  .banner-bar .text { margin: auto 20px; }
+}
